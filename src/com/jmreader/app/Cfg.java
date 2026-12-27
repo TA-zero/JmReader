@@ -29,6 +29,8 @@ public final class Cfg {
     public static final String K_FULLSCREEN = "rd_fullscreen";
     public static final String K_CUSTOM_BRIGHT = "rd_custom_bright";
     public static final String K_BRIGHTNESS = "rd_brightness";
+    public static final String K_LIB_COLS = "lib_cols";
+    public static final String K_LIB_SORT = "lib_sort";
     public static final String K_TASKS = "tasks_json";
 
     private Cfg() {
@@ -147,6 +149,32 @@ public final class Cfg {
 
     public static void setRdBool(String key, boolean v) {
         sp.edit().putBoolean(key, v).apply();
+    }
+
+    /** 阅读页每行显示的封面数量：2 / 3 / 4，默认 2。 */
+    public static int libCols() {
+        int v = sp.getInt(K_LIB_COLS, 2);
+        if (v < 2) v = 2;
+        if (v > 4) v = 4;
+        return v;
+    }
+
+    public static void libCols(int v) {
+        if (v < 2) v = 2;
+        if (v > 4) v = 4;
+        sp.edit().putInt(K_LIB_COLS, v).apply();
+    }
+
+    /** 阅读页排序方式：0 按时间最新在前（默认），1 按时间最早在前，2 按标题（原排序）。 */
+    public static int libSort() {
+        int v = sp.getInt(K_LIB_SORT, 0);
+        if (v < 0 || v > 2) v = 0;
+        return v;
+    }
+
+    public static void libSort(int v) {
+        if (v < 0 || v > 2) v = 0;
+        sp.edit().putInt(K_LIB_SORT, v).apply();
     }
 
     public static String tasksJson() {

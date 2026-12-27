@@ -202,6 +202,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             navLabels.get(i).setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);
         }
+        if (index == 0 && parsePage != null) parsePage.onDownloadChanged();
         if (index == 1 && downloadsPage != null) downloadsPage.refresh();
         if (libraryPage != null) {
             libraryPage.setActive(index == 2);
@@ -263,10 +264,14 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
     }
 
     public void openReader(ComicTask task) {
-        openReaderDir(task.title, task.dirUri, task.storeKind);
+        openReaderDir(task.title, task.dirUri, task.storeKind, task.albumId);
     }
 
     public void openReaderDir(String title, String dirUri, String storeKind) {
+        openReaderDir(title, dirUri, storeKind, "");
+    }
+
+    public void openReaderDir(String title, String dirUri, String storeKind, String albumId) {
         if (dirUri == null || dirUri.length() == 0) {
             toast("漫画目录不存在");
             return;
@@ -275,6 +280,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         i.putExtra("title", title);
         i.putExtra("dirUri", dirUri);
         i.putExtra("storeKind", storeKind);
+        if (albumId != null && albumId.length() > 0) i.putExtra("albumId", albumId);
         try {
             startActivity(i);
         } catch (Exception e) {
@@ -340,6 +346,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
 
     @Override
     public void onTasksChanged() {
+        if (parsePage != null) parsePage.onDownloadChanged();
         if (downloadsPage != null) downloadsPage.refresh();
         if (libraryPage != null) libraryPage.refresh();
     }
@@ -347,6 +354,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
     @Override
     public void onMessage(String msg) {
         toast(msg);
+        if (parsePage != null) parsePage.onDownloadChanged();
     }
 
     @Override
