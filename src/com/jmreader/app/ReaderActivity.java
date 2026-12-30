@@ -61,6 +61,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
     private String bookTitle = "";
     private String dirUri = "";
     private String storeKind = "";
+    /** 当前本子的 JM 号码（用于阅读设置中展示与复制），后台读取 meta.json 后补齐。 */
+    private volatile String albumId = "";
     private FrameLayout loadingOverlay;
     private ProgressView loadingBar;
     private TextView loadingLabel;
@@ -74,6 +76,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         bookTitle = getIntent().getStringExtra("title");
         dirUri = getIntent().getStringExtra("dirUri");
         storeKind = getIntent().getStringExtra("storeKind");
+        String extraAlbumId = getIntent().getStringExtra("albumId");
+        if (extraAlbumId != null) albumId = extraAlbumId.trim();
         if (bookTitle == null) bookTitle = "";
         if (dirUri == null || dirUri.length() == 0) {
             String localId = getIntent().getStringExtra("localId");
@@ -91,8 +95,9 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
             finish();
             return;
         }
-        if (task != null && (bookTitle == null || bookTitle.length() == 0)) {
-            bookTitle = task.title;
+        if (task != null) {
+            if (bookTitle == null || bookTitle.length() == 0) bookTitle = task.title;
+            if (albumId.length() == 0 && task.albumId != null) albumId = task.albumId.trim();
         }
         final int maxMem = (int) (Runtime.getRuntime().maxMemory() / 8);
         int cacheSize = Math.min(40 * 1024 * 1024, Math.max(12 * 1024 * 1024, maxMem));
@@ -197,7 +202,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                         applyReadingSettings();
                         applyGap();
                     }
-                });
+                }, albumId, toasts);
                 return true;
             }
         };
@@ -360,6 +365,10 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                 } catch (Exception e) {
                     dir = null;
                 }
+                if (albumId.length() == 0) {
+                    String fromMeta = readAlbumIdFromMeta(dir);
+                    if (fromMeta.length() > 0) albumId = fromMeta;
+                }
                 List<Vault.Item> found = collectImages(dir);
                 if (found.isEmpty() && dir != null && PackUtil.isPacked(dir)) {
                     final int totalPages = PackUtil.packedPages(dir);
@@ -475,12 +484,37 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                             applyReadingSettings();
                             applyGap();
                         }
-                    });
+                    }, albumId, toasts);
                     return true;
                 }
             });
         }
         layoutWidth = screenWidth;
+    }
+
+    /** 从目录 meta.json 读取 albumId，供阅读设置里展示/复制 JM 号码。 */
+    private static String readAlbumIdFromMeta(Vault.Dir dir) {
+        if (dir == null) return "";
+        InputStream is = null;
+        try {
+            Vault.Item meta = dir.find("meta.json");
+            if (meta == null) return "";
+            is = meta.openIn();
+            byte[] data = readAll(is);
+            org.json.JSONObject o = new org.json.JSONObject(new String(data, "UTF-8"));
+            String id = o.optString("albumId", "");
+            return id == null ? "" : id.trim();
+        } catch (Throwable t) {
+            Logs.w("reader", "读取本子码失败: " + t.getMessage());
+            return "";
+        } finally {
+            if (is != null) {
+                try {
+                    is.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     /** 只解码图片头获取宽高，不加载像素，速度快、内存占用极小。 */

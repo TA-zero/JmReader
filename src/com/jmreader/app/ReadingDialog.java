@@ -1,6 +1,10 @@
 package com.jmreader.app;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Typeface;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -26,9 +30,24 @@ public final class ReadingDialog {
     }
 
     public static void show(final ModalHost modal, final ModalHost subModal, final Runnable onApply) {
+        show(modal, subModal, onApply, null, null);
+    }
+
+    /**
+     * @param albumId 当前阅读本子的 JM 号码；非 null 时在弹窗顶部展示并提供「复制」按钮，
+     *                为 null 时不展示（例如设置页的通用阅读设置）。
+     * @param toasts  复制结果的轻提示宿主，可为 null。
+     */
+    public static void show(final ModalHost modal, final ModalHost subModal, final Runnable onApply,
+                            final String albumId, final ToastHost toasts) {
         final Context c = modal.getContext();
         LinearLayout box = Dialogs.begin(modal, "阅读设置",
                 "默认阅读顺序为从上至下翻页，可按需调整显示与翻页行为");
+
+        if (albumId != null) {
+            box.addView(idRow(c, albumId.trim(), toasts));
+            box.addView(Ui.divider(c));
+        }
 
         final LinearLayout[] orientRowRef = new LinearLayout[1];
         final LinearLayout orientRow = Dialogs.valueRow(c, "屏幕方向",
@@ -198,6 +217,64 @@ public final class ReadingDialog {
                 apply(onApply);
             }
         });
+    }
+
+    /** JM 号码展示行：左侧标题与号码，右侧「复制」按钮，点击即写入系统剪贴板。 */
+    private static LinearLayout idRow(final Context c, final String albumId, final ToastHost toasts) {
+        Theme t = Ctx.theme();
+        LinearLayout row = Ui.row(c);
+        row.setPadding(0, Ui.dp(c, 12), 0, Ui.dp(c, 12));
+        LinearLayout main = Ui.col(c);
+        main.addView(Ui.tv(c, "JM号码", 13.5f, t.text2, false));
+        final boolean hasId = albumId.length() > 0;
+        final TextView value = Ui.tv(c, hasId ? albumId : "未记录", hasId ? 18 : 15,
+                hasId ? t.text : t.text2, hasId);
+        value.setSingleLine(true);
+        if (hasId) value.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vp.topMargin = Ui.dp(c, 3);
+        main.addView(value, vp);
+        row.addView(main, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (hasId) {
+            final TextView copy = Ui.tv(c, "复制", 13.5f, 0xFFFFFFFF, true);
+            copy.setGravity(Gravity.CENTER);
+            copy.setBackground(Ui.bg(t.accent, 16, c));
+            Ui.pad(copy, 16, 8, 16, 8);
+            Ui.press(copy);
+            Ui.click(copy, new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = copyToClipboard(c, albumId);
+                    copy.setText(ok ? "已复制" : "失败");
+                    copy.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            copy.setText("复制");
+                        }
+                    }, 1600);
+                    if (toasts != null) {
+                        toasts.toast(ok ? "已复制JM号码：" + albumId : "复制失败，请手动选择号码");
+                    }
+                }
+            });
+            row.addView(copy);
+        }
+        return row;
+    }
+
+    private static boolean copyToClipboard(Context c, String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            cm.setPrimaryClip(ClipData.newPlainText("JM号码", text));
+            return true;
+        } catch (Throwable t) {
+            Logs.w("reader", "复制JM号码失败: " + t.getMessage());
+            return false;
+        }
     }
 
     private static void apply(Runnable onApply) {
