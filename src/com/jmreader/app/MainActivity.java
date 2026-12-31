@@ -14,6 +14,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -36,22 +37,32 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
     private DownloadsPage downloadsPage;
     private LibraryPage libraryPage;
     private SettingsPage settingsPage;
+    private RecommendPage recommendPage;
 
     private final List<View> pageViews = new ArrayList<View>();
     private final List<FrameLayout> navWraps = new ArrayList<FrameLayout>();
     private final List<IconView> navIcons = new ArrayList<IconView>();
     private final List<TextView> navLabels = new ArrayList<TextView>();
+    private final List<Integer> navIndexes = new ArrayList<Integer>();
 
     private int tab = 0;
+    private View lockView;
+    private View navView;
     private String lastParseText = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Ctx.init(this);
+        // 每次进入软件清理推荐缓存与在线阅读临时缓存，避免缓存越攒越大
+        LocalCache.clearOnLaunch();
+        UpdateManager.deleteOldApk(this);
+        tab = Cfg.defaultTab();
         DownloadEngine.get().ensureLoaded();
         DownloadEngine.get().addListener(this);
         buildUi(false);
+        applySecureFlag();
+        if (Cfg.lockPin().length() == 4) showLockScreen();
         DownloadEngine.get().resumeInterrupted();
         // 上次被直接杀掉可能留下解压临时文件，进入软件时先清理
         new Thread(new Runnable() {
@@ -62,6 +73,20 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         }).start();
         if (DownloadEngine.get().legacyReset()) {
             toast("检测到旧版本图片，已标记为待重新下载，请在下载页重新开始任务");
+        }
+        // 每天首次进入软件自动检测一次更新
+        if (Cfg.autoUpdate()) {
+            final String today = UpdateManager.today();
+            if (!today.equals(Cfg.lastUpdateCheck())) {
+                Cfg.lastUpdateCheck(today);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        // 应用锁未解锁时不弹更新窗，避免盖在密码页上
+                        if (lockView == null) checkUpdate(false);
+                    }
+                }, 2500);
+            }
         }
     }
 
@@ -83,12 +108,14 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         downloadsPage = new DownloadsPage(this);
         libraryPage = new LibraryPage(this);
         settingsPage = new SettingsPage(this);
+        recommendPage = new RecommendPage(this);
 
         pageViews.clear();
         pageViews.add(parsePage.view());
         pageViews.add(downloadsPage.view());
         pageViews.add(libraryPage.view());
         pageViews.add(settingsPage.view());
+        pageViews.add(recommendPage.view());
         for (View v : pageViews) {
             content.addView(v, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -103,7 +130,8 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             }, 0);
         }
 
-        root.addView(buildNav(), navParams());
+        navView = buildNav();
+        root.addView(navView, navParams());
 
         toasts = new ToastHost(this);
         root.addView(toasts, new FrameLayout.LayoutParams(
@@ -121,6 +149,34 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         switchTab(tab);
     }
 
+    private static final String[] PAGE_IDS = {"parse", "download", "library", "settings", "recommend"};
+    private static final String[] PAGE_NAMES = {"解析", "下载", "阅读", "设置", "推荐"};
+    private static final int[] PAGE_ICONS = {IconView.LINK, IconView.DOWNLOAD, IconView.BOOK,
+            IconView.GEAR, IconView.HEART};
+
+    /** 按用户设置生成底栏顺序，缺失项按默认顺序补齐；被隐藏的页面跳过（设置页始终显示）。 */
+    private static java.util.List<Integer> navOrder() {
+        java.util.List<Integer> out = new java.util.ArrayList<Integer>();
+        java.util.Set<Integer> used = new java.util.HashSet<Integer>();
+        java.util.List<String> hidden = Cfg.navHidden();
+        String raw = Cfg.navOrder();
+        if (raw != null) {
+            for (String id : raw.split(",")) {
+                String key = id.trim();
+                for (int i = 0; i < PAGE_IDS.length; i++) {
+                    if (PAGE_IDS[i].equals(key) && used.add(i)) {
+                        if (!hidden.contains(key) || i == 3) out.add(i);
+                        break;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < PAGE_IDS.length; i++) {
+            if (used.add(i) && (!hidden.contains(PAGE_IDS[i]) || i == 3)) out.add(i);
+        }
+        return out;
+    }
+
     private FrameLayout.LayoutParams navParams() {
         FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 77));
@@ -133,6 +189,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         navWraps.clear();
         navIcons.clear();
         navLabels.clear();
+        navIndexes.clear();
 
         FrameLayout wrap = new FrameLayout(this);
         wrap.setBackgroundColor(t.nav);
@@ -148,21 +205,18 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         wrap.addView(bar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int[] icons = {IconView.LINK, IconView.DOWNLOAD, IconView.BOOK, IconView.GEAR};
-        String[] labels = {"解析", "下载", "阅读", "设置"};
-        for (int i = 0; i < icons.length; i++) {
-            final int idx = i;
+        for (final int idx : navOrder()) {
             LinearLayout item = Ui.col(this);
             item.setGravity(Gravity.CENTER);
             FrameLayout iconWrap = new FrameLayout(this);
             iconWrap.setBackground(Ui.bg(0x00000000, 17, this));
-            IconView icon = new IconView(this).icon(icons[i]).color(t.text2);
+            IconView icon = new IconView(this).icon(PAGE_ICONS[idx]).color(t.text2);
             FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(
                     Ui.dp(this, 22), Ui.dp(this, 22), Gravity.CENTER);
             iconWrap.addView(icon, ip);
             item.addView(iconWrap, new LinearLayout.LayoutParams(
                     Ui.dp(this, 54), Ui.dp(this, 34)));
-            TextView label = Ui.tv(this, labels[i], 12, t.text2, false);
+            TextView label = Ui.tv(this, PAGE_NAMES[idx], 12, t.text2, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = Ui.dp(this, 4);
@@ -179,6 +233,11 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             navWraps.add(iconWrap);
             navIcons.add(icon);
             navLabels.add(label);
+            navIndexes.add(idx);
+        }
+        // 当前页被隐藏时自动切到第一个可见页面
+        if (navIndexes.isEmpty() || !navIndexes.contains(tab)) {
+            tab = navIndexes.isEmpty() ? 0 : navIndexes.get(0);
         }
         return wrap;
     }
@@ -194,7 +253,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             pageViews.get(index).animate().alpha(1f).setDuration(160).start();
         }
         for (int i = 0; i < navWraps.size(); i++) {
-            boolean active = i == index;
+            boolean active = navIndexes.size() > i && navIndexes.get(i) == index;
             navWraps.get(i).setBackground(active ? Ui.bg(t.pill, 17, this)
                     : Ui.bg(0x00000000, 17, this));
             navIcons.get(i).color(active ? t.accent : t.text2);
@@ -209,6 +268,7 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             if (index == 2) libraryPage.refresh();
         }
         if (index == 3 && settingsPage != null) settingsPage.refresh();
+        if (recommendPage != null) recommendPage.setActive(index == 4);
     }
 
     private void applySystemBars() {
@@ -223,6 +283,62 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             }
             if (t.dark) flags = 0;
             w.getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
+    /** 底栏顺序变化后只重建底栏，不重建整个界面。 */
+    public void applyNavOrder() {
+        if (root == null) return;
+        int index = navView == null ? -1 : root.indexOfChild(navView);
+        if (navView != null) root.removeView(navView);
+        navView = buildNav();
+        navView.setAlpha(0f);
+        if (index < 0) {
+            root.addView(navView, navParams());
+        } else {
+            root.addView(navView, index, navParams());
+        }
+        navView.animate().alpha(1f).setDuration(180).start();
+        switchTab(tab);
+    }
+
+    /** 防截屏/防录屏，同时让最近任务卡片显示为纯色。 */
+    public void applySecureFlag() {
+        try {
+            if (Cfg.noShot()) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showLockScreen() {
+        final FrameLayout overlay = new FrameLayout(this);
+        LockScreen screen = new LockScreen(this, Cfg.lockPin(), new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    root.removeView(overlay);
+                } catch (Throwable ignored) {
+                }
+                lockView = null;
+            }
+        });
+        overlay.addView(screen.view(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lockView = overlay;
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 用系统浏览器打开链接。 */
+    public void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+        } catch (Throwable t) {
+            toast("无法打开浏览器");
         }
     }
 
@@ -325,6 +441,131 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         }
     }
 
+    /** 检查更新：manual=true 时无论结果如何都会提示。 */
+    public void checkUpdate(final boolean manual) {
+        if (manual) toast("正在检查更新…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UpdateManager.Release rel = null;
+                String err = "";
+                try {
+                    rel = UpdateManager.fetchLatest();
+                } catch (Throwable t) {
+                    err = JmClient.get().friendly(t);
+                }
+                final UpdateManager.Release result = rel;
+                final String error = err;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) return;
+                        if (result == null) {
+                            if (manual) {
+                                Dialogs.info(modal, "检查更新",
+                                        "检查失败：" + (error.length() == 0 ? "请检查网络" : error));
+                            }
+                            return;
+                        }
+                        String current = UpdateManager.currentVersion(MainActivity.this);
+                        if (!UpdateManager.isNewer(result.version, current)) {
+                            if (manual) Dialogs.info(modal, "检查更新", "已是最新版本 v" + current);
+                            return;
+                        }
+                        showUpdateDialog(result);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(final UpdateManager.Release rel) {
+        String notes = rel.notes == null ? "" : rel.notes.trim();
+        if (notes.length() > 200) notes = notes.substring(0, 200) + "…";
+        String desc = "当前版本 v" + UpdateManager.currentVersion(this)
+                + "\n最新版本 v" + rel.version
+                + (notes.length() > 0 ? "\n\n更新内容：\n" + notes : "");
+        Dialogs.confirm(modal, "发现新版本", desc,
+                rel.apkUrl.length() > 0 ? "立即更新" : "打开发布页", new Runnable() {
+                    @Override
+                    public void run() {
+                        if (rel.apkUrl.length() > 0) {
+                            startUpdate(rel);
+                            return;
+                        }
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl)));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+    }
+
+    /** 内置下载器下载更新包，完成后自动请求安装。 */
+    private void startUpdate(final UpdateManager.Release rel) {
+        final Theme t = Ctx.theme();
+        final LinearLayout box = Dialogs.begin(modal, "正在下载更新",
+                "v" + rel.version + " · 内置下载器");
+        final ProgressView bar = new ProgressView(this);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8));
+        blp.topMargin = Ui.dp(this, 6);
+        box.addView(bar, blp);
+        final TextView status = Ui.tv(this, "准备下载…", 13, t.text2, false);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(this, 12);
+        box.addView(status, slp);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+                    headers.put("user-agent", "JmReader-Updater");
+                    Http.Resp resp = Http.get(rel.apkUrl, headers, new Http.Progress() {
+                        @Override
+                        public void onProgress(long read, long total) {
+                            if (total <= 0) return;
+                            final int percent = (int) Math.min(100, read * 100 / total);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!modal.isShowing()) return;
+                                    bar.setProgress(percent / 100f);
+                                    status.setText(percent + "%");
+                                }
+                            });
+                        }
+                    });
+                    if (resp.code != 200 || resp.body.length < 1024) {
+                        throw new java.io.IOException("HTTP " + resp.code);
+                    }
+                    final java.io.File f = UpdateManager.apkFile(MainActivity.this);
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                    fo.write(resp.body);
+                    fo.close();
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            modal.dismiss();
+                            toast("下载完成，请按系统提示完成安装");
+                            UpdateManager.install(MainActivity.this, f);
+                        }
+                    });
+                } catch (Throwable e) {
+                    final String msg = JmClient.get().friendly(e);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            modal.dismiss();
+                            toast("更新下载失败：" + msg);
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -341,6 +582,9 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
             Cfg.tree(uri.toString());
             if (settingsPage != null) settingsPage.refresh();
             toast("保存目录已更新：" + Vault.rootLabel());
+        }
+        if (requestCode == ParsePage.REQ_IMPORT && resultCode == RESULT_OK) {
+            if (parsePage != null) parsePage.onImportResult(data);
         }
     }
 
@@ -359,12 +603,16 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
 
     @Override
     protected void onDestroy() {
+        if (recommendPage != null) recommendPage.destroy();
         DownloadEngine.get().removeListener(this);
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
+        if (lockView != null && lockView.getParent() != null) {
+            return;
+        }
         if (subModal != null && subModal.isShowing()) {
             subModal.dismiss();
             return;

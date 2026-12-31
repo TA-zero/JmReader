@@ -52,6 +52,9 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService loader = Executors.newFixedThreadPool(2);
+    /** 在线图片：多线程并发下载/解码，退出软件后缓存会被清理。 */
+    private final ExecutorService onlinePool = Executors.newFixedThreadPool(3);
+    private java.io.File onlineCacheDir = null;
     private LruCache<String, Bitmap> cache;
     private int currentPage = 1;
     private boolean destroyed = false;
@@ -67,15 +70,32 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
     private ProgressView loadingBar;
     private TextView loadingLabel;
 
+    /** 在线（云端）阅读：不落盘，按章节实时拉取并还原图片。 */
+    private boolean online = false;
+    private String onlineChapterId = "";
+    private String onlineChapterName = "";
+    private Chapter onlineChapter;
+    private final List<String> onlineNames = new ArrayList<String>();
+    private final List<Chapter> onlineChapters = new ArrayList<Chapter>();
+    private TextView chapterChip;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Ctx.init(this);
+        if (Cfg.noShot()) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
         DownloadEngine.get().ensureLoaded();
         DownloadEngine.get().addListener(this);
         bookTitle = getIntent().getStringExtra("title");
         dirUri = getIntent().getStringExtra("dirUri");
         storeKind = getIntent().getStringExtra("storeKind");
+        online = getIntent().getBooleanExtra("online", false);
+        String intentChapter = getIntent().getStringExtra("chapterId");
+        onlineChapterId = intentChapter == null ? "" : intentChapter.trim();
+        String intentChapterName = getIntent().getStringExtra("chapterName");
+        onlineChapterName = intentChapterName == null ? "" : intentChapterName;
         String extraAlbumId = getIntent().getStringExtra("albumId");
         if (extraAlbumId != null) albumId = extraAlbumId.trim();
         if (bookTitle == null) bookTitle = "";
@@ -91,7 +111,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                 }
             }
         }
-        if (dirUri == null || dirUri.length() == 0) {
+        if ((dirUri == null || dirUri.length() == 0) && !online) {
             finish();
             return;
         }
@@ -109,7 +129,12 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         };
         buildUi();
         applyReadingSettings();
-        loadPagesAsync();
+        if (online) {
+            loadChapterListAsync();
+            openOnlineChapter(onlineChapterId, onlineChapterName);
+        } else {
+            loadPagesAsync();
+        }
     }
 
     private void buildUi() {
@@ -151,6 +176,25 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = Ui.dp(this, 10);
         topRow.addView(title, tlp);
+
+        chapterChip = Ui.tv(this, "", 12, 0xFFFFFFFF, true);
+        chapterChip.setSingleLine(true);
+        chapterChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chapterChip.setMaxWidth(Ui.dp(this, 118));
+        chapterChip.setBackground(Ui.bg(0x33FFFFFF, 12, this));
+        chapterChip.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4));
+        chapterChip.setVisibility(View.GONE);
+        Ui.click(chapterChip, new Runnable() {
+            @Override
+            public void run() {
+                openChapterPicker();
+            }
+        });
+        LinearLayout.LayoutParams chp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chp.leftMargin = Ui.dp(this, 8);
+        topRow.addView(chapterChip, chp);
+
         topBar.addView(topRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         FrameLayout.LayoutParams tbp = new FrameLayout.LayoutParams(
@@ -159,7 +203,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         root.addView(topBar, tbp);
 
         LinearLayout statusBar = Ui.row(this);
-        progressView = Ui.tv(this, "1 / " + pages.size(), 13, 0xE6FFFFFF, false);
+        progressView = Ui.tv(this, "1 / " + pageCount(), 13, 0xE6FFFFFF, false);
         progressView.setGravity(Gravity.CENTER);
         statusBar.addView(progressView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -253,6 +297,236 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                 if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
             }
         });
+    }
+
+    private int pageCount() {
+        return online ? onlineNames.size() : pages.size();
+    }
+
+    /** 在线解析/加载时的进度提示。 */
+    private void showLoading(final String label, final int percent) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed || loadingOverlay == null) return;
+                loadingOverlay.setVisibility(View.VISIBLE);
+                loadingBar.setProgress(percent / 100f);
+                loadingLabel.setText(label);
+            }
+        });
+    }
+
+    /** 在线阅读：后台取章节列表，供右上角换章使用。 */
+    private void loadChapterListAsync() {
+        if (albumId.length() == 0) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final Album album = JmClient.get().getAlbum(albumId);
+                    if (album == null) return;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) return;
+                            onlineChapters.clear();
+                            onlineChapters.addAll(album.chapters);
+                            updateChapterChip();
+                        }
+                    });
+                } catch (Throwable t) {
+                    Logs.w("reader", "在线章节列表失败: " + t.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    /** 打开在线章节：先解析章节图片列表，再逐页拉取。 */
+    private void openOnlineChapter(final String chapterId, final String chapterName) {
+        if (destroyed) return;
+        showLoading("正在解析章节…", 10);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String cid = chapterId == null ? "" : chapterId.trim();
+                    String cname = chapterName == null ? "" : chapterName;
+                    if (cid.length() == 0) {
+                        if (albumId.length() == 0) throw new java.io.IOException("缺少漫画编号");
+                        Album album = JmClient.get().getAlbum(albumId);
+                        if (album.chapters.isEmpty()) throw new java.io.IOException("没有可用章节");
+                        Chapter first = album.chapters.get(0);
+                        cid = first.id;
+                        if (cname.length() == 0) cname = first.name;
+                        final List<Chapter> chapters = new ArrayList<Chapter>(album.chapters);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (destroyed) return;
+                                onlineChapters.clear();
+                                onlineChapters.addAll(chapters);
+                                updateChapterChip();
+                            }
+                        });
+                    }
+                    onlineChapterId = cid;
+                    showLoading("正在获取图片列表…", 35);
+                    final Chapter c = JmClient.get().getChapter(cid);
+                    String sid = JmClient.get().scrambleIdFor(c.id, albumId);
+                    if (sid != null && sid.length() > 0) c.scrambleId = sid;
+                    final String finalName = cname;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) return;
+                            onlineChapter = c;
+                            onlineChapterName = c.name != null && c.name.length() > 0
+                                    ? c.name : finalName;
+                            setupOnlinePages();
+                            updateChapterChip();
+                        }
+                    });
+                } catch (Throwable t) {
+                    final String msg = "在线解析失败：" + JmClient.get().friendly(t);
+                    Logs.w("reader", msg);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) return;
+                            hideUnpackProgress();
+                            toasts.toast(msg);
+                            if (views.isEmpty()) finish();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    /** 用当前在线章节的图片列表重建阅读视图。 */
+    private void setupOnlinePages() {
+        if (onlineChapter == null) return;
+        onlineNames.clear();
+        onlineNames.addAll(onlineChapter.images);
+        if (onlineNames.isEmpty()) {
+            hideUnpackProgress();
+            toasts.toast("本章没有图片");
+            if (views.isEmpty()) finish();
+            return;
+        }
+        if (cache != null) cache.evictAll();
+        pages.clear();
+        pageSizes.clear();
+        loadedFlags.clear();
+        for (int i = 0; i < onlineNames.size(); i++) {
+            pageSizes.add(new int[]{0, 0});
+            loadedFlags.add(Boolean.FALSE);
+        }
+        // 每章一个缓存目录：退出软件时统一清理，未退出时再次进入直接读缓存
+        try {
+            String safeAlbum = (albumId == null || albumId.length() == 0) ? "unknown" : albumId;
+            String safeChapter = onlineChapter.id == null ? "0" : onlineChapter.id;
+            onlineCacheDir = new java.io.File(
+                    new java.io.File(LocalCache.onlineDir(), safeAlbum), safeChapter);
+            if (!onlineCacheDir.exists()) onlineCacheDir.mkdirs();
+        } catch (Throwable ignored) {
+            onlineCacheDir = null;
+        }
+        buildPageViews();
+        layoutWidth = getResources().getDisplayMetrics().widthPixels;
+        currentPage = 1;
+        progressView.setText("1 / " + onlineNames.size());
+        scroll.scrollTo(0, 0);
+        hideUnpackProgress();
+        updateVisible(0);
+    }
+
+    private java.io.File onlinePageFile(int index) {
+        if (onlineCacheDir == null) return null;
+        String name = onlineNames.get(index).replaceAll("[\\\\/:*?\"<>|]", "_");
+        return new java.io.File(onlineCacheDir, index + "_" + name + ".jpg");
+    }
+
+    /** 下载并解码一页，写入磁盘缓存；已缓存则跳过。 */
+    private void prepareOnlinePage(int index) {
+        if (destroyed || !online || onlineChapter == null) return;
+        if (index < 0 || index >= onlineNames.size()) return;
+        java.io.File f = onlinePageFile(index);
+        if (f == null || (f.exists() && f.length() > 512)) return;
+        try {
+            byte[] data = JmClient.get().image(onlineChapter, onlineNames.get(index), null);
+            Bitmap bm = ImageCodec.decode(data, onlineChapter.id, onlineNames.get(index),
+                    onlineChapter.scrambleId);
+            if (bm == null) return;
+            int target = (int) (getResources().getDisplayMetrics().widthPixels * 1.2f);
+            Bitmap scaled = ImageCodec.scaled(bm, target);
+            if (scaled != null) bm = scaled;
+            byte[] jpg = ImageCodec.jpeg(bm, 92);
+            if (jpg != null && f != null) {
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                fo.write(jpg);
+                fo.close();
+            }
+        } catch (Throwable t) {
+            Logs.w("reader", "在线预取失败: " + t.getMessage());
+        }
+    }
+
+    private void updateChapterChip() {
+        if (chapterChip == null) return;
+        if (!online) {
+            chapterChip.setVisibility(View.GONE);
+            return;
+        }
+        String label = onlineChapterName.length() > 0 ? onlineChapterName : "选择章节";
+        if (onlineChapters.size() > 1) label = label + " \u25BE";
+        chapterChip.setText(label);
+        chapterChip.setVisibility(View.VISIBLE);
+    }
+
+    private void openChapterPicker() {
+        if (!online) return;
+        if (onlineChapters.isEmpty()) {
+            toasts.toast("正在获取章节列表…");
+            loadChapterListAsync();
+            return;
+        }
+        String[] opts = new String[onlineChapters.size()];
+        int cur = 0;
+        for (int i = 0; i < onlineChapters.size(); i++) {
+            Chapter c = onlineChapters.get(i);
+            String n = c.name != null && c.name.length() > 0 ? c.name : ("第 " + (i + 1) + " 章");
+            opts[i] = (c.sort > 0 ? c.sort + ". " : "") + n;
+            if (c.id.equals(onlineChapterId)) cur = i;
+        }
+        Dialogs.choice(modal, "选择章节", "共 " + opts.length + " 章", opts, cur,
+                new Dialogs.Choice() {
+                    @Override
+                    public void onChoice(int index) {
+                        Chapter c = onlineChapters.get(index);
+                        openOnlineChapter(c.id, c.name);
+                    }
+                });
+    }
+
+    /** 在线页按实际比例占位，已在上方的页面高度变化时补偿滚动，避免跳屏。 */
+    private void applyPageSize(int index, int w, int h) {
+        if (index < 0 || index >= pageSizes.size()) return;
+        int[] old = pageSizes.get(index);
+        if (old != null && old[0] == w && old[1] == h) return;
+        pageSizes.set(index, new int[]{w, h});
+        if (index >= views.size()) return;
+        int width = layoutWidth > 0 ? layoutWidth
+                : getResources().getDisplayMetrics().widthPixels;
+        ViewGroup.LayoutParams raw = views.get(index).getLayoutParams();
+        if (!(raw instanceof LinearLayout.LayoutParams)) return;
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) raw;
+        int oldH = lp.height;
+        int newH = heightFor(index, width);
+        if (oldH == newH) return;
+        lp.height = newH;
+        views.get(index).setLayoutParams(lp);
+        if (index < currentPage - 1) scroll.scrollBy(0, newH - oldH);
     }
 
     private void applyReadingSettings() {
@@ -464,7 +738,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         views.clear();
         bitmaps.clear();
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
-        for (int i = 0; i < pages.size(); i++) {
+        int total = pageCount();
+        for (int i = 0; i < total; i++) {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setBackgroundColor(0xFF161920);
@@ -558,9 +833,11 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         }
         currentPage = first + 1;
         if (Cfg.rdBool(Cfg.K_SHOW_PROGRESS, true)) {
-            progressView.setText(currentPage + " / " + pages.size());
+            progressView.setText(currentPage + " / " + pageCount());
         }
-        for (int i = Math.max(0, first - 2); i <= Math.min(pages.size() - 1, first + 4); i++) {
+        // 在线模式一次多加载几页，多线程并行，减少逐张等待
+        int ahead = online ? 7 : 4;
+        for (int i = Math.max(0, first - 2); i <= Math.min(pageCount() - 1, first + ahead); i++) {
             loadPage(i);
         }
         for (int i = 0; i < views.size(); i++) {
@@ -580,9 +857,13 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
 
     private void loadPage(final int index) {
         if (destroyed) return;
-        if (index < 0 || index >= pages.size()) return;
+        if (index < 0 || index >= pageCount()) return;
         if (loadedFlags.get(index)) return;
         loadedFlags.set(index, Boolean.TRUE);
+        if (online) {
+            loadOnlinePage(index);
+            return;
+        }
         final Vault.Item item = pages.get(index);
         Bitmap cached = cache.get(item.name());
         if (cached != null && !cached.isRecycled()) {
@@ -634,6 +915,73 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                                 return;
                             }
                             cache.put(item.name(), result);
+                            applyBitmap(index, result, false);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            loadedFlags.set(index, Boolean.FALSE);
+        }
+    }
+
+    /** 在线页：边下边读，只在内存缓存，不写入磁盘。 */
+    private void loadOnlinePage(final int index) {
+        final Chapter c = onlineChapter;
+        if (c == null || index < 0 || index >= onlineNames.size()) {
+            loadedFlags.set(index, Boolean.FALSE);
+            return;
+        }
+        final String name = onlineNames.get(index);
+        final String key = c.id + "/" + name;
+        Bitmap cached = cache.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            applyBitmap(index, cached, false);
+            return;
+        }
+        try {
+            // 多线程并发：先确保页面已下载（有磁盘缓存则跳过），再解码显示
+            onlinePool.submit(new Runnable() {
+                @Override
+                public void run() {
+                    prepareOnlinePage(index);
+                    Bitmap bm = null;
+                    int w = 0;
+                    int h = 0;
+                    try {
+                        java.io.File f = onlinePageFile(index);
+                        if (f != null && f.exists() && f.length() > 512) {
+                            InputStream is = new java.io.FileInputStream(f);
+                            byte[] data = readAll(is);
+                            is.close();
+                            BitmapFactory.Options bounds = new BitmapFactory.Options();
+                            bounds.inJustDecodeBounds = true;
+                            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                            w = bounds.outWidth;
+                            h = bounds.outHeight;
+                            bounds.inJustDecodeBounds = false;
+                            bounds.inPreferredConfig = Bitmap.Config.RGB_565;
+                            bm = BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                        }
+                    } catch (Throwable t) {
+                        Logs.w("reader", "在线图片加载失败: " + t.getMessage());
+                    }
+                    final Bitmap result = bm;
+                    final int fw = w;
+                    final int fh = h;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) {
+                                if (result != null) result.recycle();
+                                return;
+                            }
+                            if (result == null) {
+                                loadedFlags.set(index, Boolean.FALSE);
+                                return;
+                            }
+                            if (fw > 0 && fh > 0) applyPageSize(index, fw, fh);
+                            cache.put(key, result);
                             applyBitmap(index, result, false);
                         }
                     });
@@ -708,6 +1056,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
             DownloadEngine.get().removeListener(this);
             handler.removeCallbacksAndMessages(null);
             loader.shutdownNow();
+            onlinePool.shutdownNow();
             // 不主动 recycle：返回动画/最后一帧可能仍引用这些 Bitmap，交给 GC 回收
             if (cache != null) cache.evictAll();
         } catch (Throwable t) {

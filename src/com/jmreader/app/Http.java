@@ -103,6 +103,36 @@ public final class Http {
         return req(url, "GET", null, headers, null, true, 8000, 15000);
     }
 
+    /** 预热到线路的连接（DNS + TLS），后续请求可直接复用 keep-alive 连接。 */
+    public static void warmUp(final String host) {
+        if (host == null || host.length() == 0) return;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL("https://" + host + "/").openConnection();
+                    c.setConnectTimeout(4000);
+                    c.setReadTimeout(4000);
+                    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10)");
+                    c.setRequestProperty("Accept-Encoding", "gzip");
+                    c.getResponseCode();
+                    InputStream is = c.getInputStream();
+                    if (is != null) {
+                        byte[] buf = new byte[1024];
+                        if (is.read(buf) > 0) {
+                            // 读取少量数据即可，连接会留在池中复用
+                        }
+                        is.close();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "http-warm");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static Resp req(String url, String method, byte[] body,
                            Map<String, String> headers, Progress p, boolean noRedirect) throws IOException {
         return req(url, method, body, headers, p, noRedirect, 12000, 35000);

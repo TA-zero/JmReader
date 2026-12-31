@@ -110,7 +110,7 @@ public class DownloadEngine {
                     t.state = ComicTask.ST_PAUSED;
                     if (t.donePages < t.totalPages || t.totalPages <= 0) t.autoResume = true;
                 }
-                if (t.imgVersion < 3) {
+                if (t.imgVersion < 4) {
                     // 旧版本图片分块参数有误，标记为待重新下载
                     if (t.donePages > 0 || t.state == ComicTask.ST_DONE) {
                         migrated = true;
@@ -165,13 +165,16 @@ public class DownloadEngine {
 
     public ComicTask add(Album album) {
         ensureLoaded();
+        // 同一本只允许一个任务，避免两个任务并发写同一目录导致图片损坏
+        ComicTask existing = findByAlbum(album.id);
+        if (existing != null) return existing;
         ComicTask t = new ComicTask();
         t.localId = String.valueOf(System.currentTimeMillis()) + "-" + album.id;
         t.albumId = album.id;
         t.title = album.name;
         t.dirName = JmUtil.safeName(album.name);
         t.totalPages = Math.max(0, album.pageCount);
-        t.imgVersion = 3;
+        t.imgVersion = 4;
         t.created = System.currentTimeMillis();
         t.updated = t.created;
         t.state = ComicTask.ST_QUEUED;
@@ -398,7 +401,7 @@ public class DownloadEngine {
                 t.dirName = dir.name();
                 t.storeKind = vault.kind();
             }
-            if (t.imgVersion < 3) {
+            if (t.imgVersion < 4) {
                 if (Cfg.noMedia() && dir.name() != null && !dir.name().startsWith(".")) {
                     Vault.Dir hidden = createUniqueDir(vault, "." + JmUtil.safeName(t.title));
                     if (hidden != null) {
@@ -418,7 +421,7 @@ public class DownloadEngine {
                 }
                 t.donePages = 0;
                 t.bytes = 0;
-                t.imgVersion = 3;
+                t.imgVersion = 4;
                 save();
                 try {
                     dir = Vault.openDir(t.storeKind, t.dirUri);
@@ -524,6 +527,12 @@ public class DownloadEngine {
                     t.autoResume = false;
                     if (t.donePages > t.totalPages) t.totalPages = t.donePages;
                     message("下载完成：" + t.title);
+                    if (Cfg.autoDelRecord()) {
+                        // 只删除下载记录，本地文件保留（阅读页按目录扫描仍可见）
+                        synchronized (tasks) {
+                            tasks.remove(t);
+                        }
+                    }
                 }
             }
             save();
@@ -648,13 +657,22 @@ public class DownloadEngine {
         }
         if (cover && pageNo == 1) saveCover(dir, bm);
         bm.recycle();
-        Vault.Item item = dir.createFile(fileName, "image/jpeg");
-        OutputStream os = item.openOut();
-        try {
-            os.write(jpg);
-            os.flush();
-        } finally {
-            os.close();
+        // 同名文件先删除再写入，避免 SAF 自动改名产生 "(1)" 副本或并发写坏同一文件
+        synchronized (fileLock(dir.uri() + "/" + fileName)) {
+            try {
+                Vault.Item old = dir.find(fileName);
+                if (old != null) old.delete();
+            } catch (Throwable ignored) {
+            }
+            Vault.Item item = dir.createFile(fileName, "image/jpeg");
+            if (item == null) throw new Exception("创建文件失败");
+            OutputStream os = item.openOut();
+            try {
+                os.write(jpg);
+                os.flush();
+            } finally {
+                os.close();
+            }
         }
         synchronized (t) {
             t.donePages++;
@@ -667,18 +685,39 @@ public class DownloadEngine {
         try {
             cover = ImageCodec.scaled(bm, 480);
             byte[] jpg = ImageCodec.jpeg(cover, 88);
-            Vault.Item item = dir.createFile("cover.jpg", "image/jpeg");
-            OutputStream os = item.openOut();
-            try {
-                os.write(jpg);
-                os.flush();
-            } finally {
-                os.close();
+            synchronized (fileLock(dir.uri() + "/cover.jpg")) {
+                try {
+                    Vault.Item old = dir.find("cover.jpg");
+                    if (old != null) old.delete();
+                } catch (Throwable ignored) {
+                }
+                Vault.Item item = dir.createFile("cover.jpg", "image/jpeg");
+                if (item == null) return;
+                OutputStream os = item.openOut();
+                try {
+                    os.write(jpg);
+                    os.flush();
+                } finally {
+                    os.close();
+                }
             }
         } catch (Exception e) {
             Logs.w("engine", "封面保存失败: " + e.getMessage());
         } finally {
             if (cover != null && cover != bm && !cover.isRecycled()) cover.recycle();
+        }
+    }
+
+    private static final java.util.Map<String, Object> FILE_LOCKS = new java.util.HashMap<String, Object>();
+
+    private static Object fileLock(String key) {
+        synchronized (FILE_LOCKS) {
+            Object l = FILE_LOCKS.get(key);
+            if (l == null) {
+                l = new Object();
+                FILE_LOCKS.put(key, l);
+            }
+            return l;
         }
     }
 

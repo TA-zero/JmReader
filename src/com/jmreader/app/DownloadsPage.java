@@ -1,7 +1,9 @@
 package com.jmreader.app;
 
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -15,6 +17,10 @@ public class DownloadsPage {
     private final ScrollView scroll;
     private final LinearLayout list;
     private final java.util.Map<String, Holder> holders = new java.util.HashMap<String, Holder>();
+    private final java.util.LinkedHashSet<String> selected = new java.util.LinkedHashSet<String>();
+    private FrameLayout wrap;
+    private LinearLayout actionBar;
+    private TextView actionLabel;
     private String signature = "";
 
     private static class Holder {
@@ -24,6 +30,7 @@ public class DownloadsPage {
         TextView speed;
         TextView open;
         ProgressView bar;
+        LinearLayout card;
     }
 
     public DownloadsPage(MainActivity activity) {
@@ -83,7 +90,102 @@ public class DownloadsPage {
         list = Ui.col(activity);
         page.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        wrap = new FrameLayout(activity);
+        wrap.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        actionBar = Ui.row(activity);
+        actionBar.setGravity(Gravity.CENTER);
+        final TextView delBtn = Ui.button(activity, "删除所选（0）", 15, 0xFFFFFFFF,
+                0xFFE5484D, 26, 46);
+        delBtn.setPadding(Ui.dp(activity, 22), 0, Ui.dp(activity, 22), 0);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(activity, 46));
+        actionBar.addView(delBtn, dlp);
+        actionLabel = delBtn;
+        Ui.press(delBtn);
+        Ui.click(delBtn, new Runnable() {
+            @Override
+            public void run() {
+                confirmRemoveSelected();
+            }
+        });
+        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        alp.bottomMargin = Ui.dp(activity, 22);
+        wrap.addView(actionBar, alp);
+        actionBar.setVisibility(View.GONE);
         refresh();
+    }
+
+    private void toggleSelected(String localId) {
+        if (!selected.remove(localId)) selected.add(localId);
+        Theme t = Ctx.theme();
+        for (java.util.Map.Entry<String, Holder> e : holders.entrySet()) {
+            Holder h = e.getValue();
+            if (h.card == null) continue;
+            if (selected.contains(e.getKey())) {
+                h.card.setBackground(Ui.stroke(t.card, 18, 2.5f, t.accent, a));
+            } else {
+                h.card.setBackground(Ui.bg(t.card, 18, a));
+            }
+        }
+        updateActionBar();
+    }
+
+    private void updateActionBar() {
+        if (actionBar == null || actionLabel == null) return;
+        if (selected.isEmpty()) {
+            actionBar.setVisibility(View.GONE);
+        } else {
+            actionBar.setVisibility(View.VISIBLE);
+            actionLabel.setText("删除所选（" + selected.size() + "）");
+        }
+    }
+
+    private void confirmRemoveSelected() {
+        final List<ComicTask> targets = new java.util.ArrayList<ComicTask>();
+        for (ComicTask task : DownloadEngine.get().tasks()) {
+            if (selected.contains(task.localId)) targets.add(task);
+        }
+        if (targets.isEmpty()) return;
+        final ModalHost m = a.modal();
+        LinearLayout box = Dialogs.begin(m, "删除任务", "将处理选中的 " + targets.size() + " 条任务，请选择处理方式");
+        LinearLayout acts = Ui.col(a);
+        TextView cancel = actionText("取消", Ctx.theme().accent);
+        TextView record = actionText("仅删除记录", Ctx.theme().accent);
+        TextView files = actionText("删除记录和本地文件", Ctx.theme().danger);
+        Ui.click(cancel, new Runnable() {
+            @Override
+            public void run() {
+                m.dismiss();
+            }
+        });
+        Ui.click(record, new Runnable() {
+            @Override
+            public void run() {
+                m.dismiss();
+                for (ComicTask task : targets) DownloadEngine.get().remove(task, false);
+                selected.clear();
+                refresh();
+                a.toast("已删除 " + targets.size() + " 条记录");
+            }
+        });
+        Ui.click(files, new Runnable() {
+            @Override
+            public void run() {
+                m.dismiss();
+                for (ComicTask task : targets) DownloadEngine.get().remove(task, true);
+                selected.clear();
+                refresh();
+                a.toast("已删除 " + targets.size() + " 条记录及文件");
+            }
+        });
+        acts.addView(cancel);
+        acts.addView(record);
+        acts.addView(files);
+        box.addView(acts);
     }
 
     private LinearLayout toolButton(String label, int icon, int color, float alpha) {
@@ -99,8 +201,8 @@ public class DownloadsPage {
         return v;
     }
 
-    public ScrollView view() {
-        return scroll;
+    public View view() {
+        return wrap;
     }
 
     public void refresh() {
@@ -120,6 +222,7 @@ public class DownloadsPage {
                     ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 120));
             p.topMargin = Ui.dp(a, 20);
             list.addView(empty, p);
+            updateActionBar();
             return;
         }
         if (sig.equals(signature)) {
@@ -141,6 +244,7 @@ public class DownloadsPage {
         for (final ComicTask task : tasks) {
             list.addView(buildCard(task));
         }
+        updateActionBar();
     }
 
     private LinearLayout buildCard(final ComicTask task) {
@@ -228,9 +332,14 @@ public class DownloadsPage {
         holders.put(task.localId, holder);
         updateBar(holder, task);
 
+        holder.card = card;
         Ui.click(card, new Runnable() {
             @Override
             public void run() {
+                if (!selected.isEmpty()) {
+                    toggleSelected(task.localId);
+                    return;
+                }
                 if (task.state == ComicTask.ST_DONE) {
                     a.openReader(task);
                 } else if (task.state == ComicTask.ST_ERROR || task.state == ComicTask.ST_PAUSED) {
@@ -238,6 +347,16 @@ public class DownloadsPage {
                 }
             }
         });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                toggleSelected(task.localId);
+                return true;
+            }
+        });
+        if (selected.contains(task.localId)) {
+            card.setBackground(Ui.stroke(t.card, 18, 2.5f, t.accent, a));
+        }
         return card;
     }
 

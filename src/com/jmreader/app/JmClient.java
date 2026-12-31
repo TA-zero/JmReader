@@ -45,6 +45,8 @@ public final class JmClient {
     private volatile boolean speedRunning = false;
     /** 最近一次确认可用的时间，用于避免重复多域名竞速。 */
     private volatile long lastGoodAt = 0;
+    /** 最近一次测速时间，避免启动阶段反复测速拖慢首次解析。 */
+    private volatile long lastSpeedAt = 0;
     /** 最近一次竞速胜出的解析域名。 */
     private volatile String bestDomain = "";
     /** 后台初始化线程，解析首次失败时可等待它拿到最新域名。 */
@@ -186,6 +188,38 @@ public final class JmClient {
         throw last != null ? last : new IOException("图片下载失败");
     }
 
+    /**
+     * 封面图：直接用规范封面地址（小图、不需要分块还原、不用先取章节），
+     * 比拉取首图再解码快一个数量级，解析与详细页都走这里。
+     */
+    public byte[] cover(String albumId) throws Exception {
+        final String id = digits(albumId);
+        if (id.length() == 0) throw new IOException("本子码无效");
+        LinkedHashSet<String> domains = new LinkedHashSet<String>();
+        int fast = Math.min(3, Math.max(1, imgDomains.size()));
+        for (int i = 0; i < fast; i++) {
+            String d = imageDomainFor(i);
+            if (d.length() > 0) domains.add(d);
+        }
+        domains.addAll(imgDomains);
+        Exception last = null;
+        int tries = 0;
+        for (String d : domains) {
+            if (d == null || d.length() == 0) continue;
+            if (tries++ >= 4) break;
+            String url = "https://" + d + "/media/albums/" + id + "_3x4.jpg";
+            try {
+                Http.Resp r = Http.getQuick(url,
+                        imageHeaders(apiDomains.isEmpty() ? d : apiDomains.get(0)), 6000);
+                if (r.code == 200 && r.body.length > 512) return r.body;
+                last = new IOException("HTTP " + r.code);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("封面下载失败");
+    }
+
     public String friendly(Throwable e) {
         String msg = e == null ? "" : e.getMessage();
         if (msg == null) msg = "";
@@ -196,6 +230,134 @@ public final class JmClient {
         if (msg.length() > 120) msg = msg.substring(0, 120);
         if (msg.length() == 0) return "请求失败，请稍后重试";
         return msg;
+    }
+
+
+    /** 推荐条目（每日/每周共用）。 */
+    public static class RecItem {
+        public String id = "";
+        public String name = "";
+        public String author = "";
+        public String cover = "";
+    }
+
+    private volatile String weekCategoryId = "";
+    private volatile String weekTypeId = "";
+
+    /** 封面地址：相对路径拼图片域名，缺失时用规范封面地址。 */
+    public String coverUrl(String id, String image) {
+        String src = image == null ? "" : image.trim();
+        if (src.startsWith("http://") || src.startsWith("https://")) return src;
+        if (src.startsWith("//")) return "https:" + src;
+        if (imgDomains.isEmpty()) return "";
+        String host = "https://" + imgDomains.get(0);
+        if (src.length() > 0) return src.startsWith("/") ? host + src : host + "/" + src;
+        return host + "/media/albums/" + id + "_3x4.jpg";
+    }
+
+    /** 每日推荐：首页推广位，按天更新。 */
+    public java.util.List<RecItem> dailyRecommend() throws Exception {
+        String json = apiJson("/promote", null);
+        java.util.List<RecItem> out = new java.util.ArrayList<RecItem>();
+        String t = json == null ? "" : json.trim();
+        if (t.startsWith("{")) {
+            JSONArray arr = new JSONObject(t).optJSONArray("data");
+            if (arr != null) t = arr.toString();
+        }
+        if (!t.startsWith("[")) return out;
+        JSONArray groups = new JSONArray(t);
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject g = groups.optJSONObject(i);
+            if (g == null) continue;
+            JSONArray content = g.optJSONArray("content");
+            if (content == null) continue;
+            for (int j = 0; j < content.length(); j++) {
+                RecItem r = toRec(content.optJSONObject(j));
+                if (r != null) out.add(r);
+                if (out.size() >= 60) return out;
+            }
+        }
+        return out;
+    }
+
+    /** 推荐漫画：首页推广分组（C108 / 推薦本本），优先取本本类分组。 */
+    public java.util.List<RecItem> promoteBooks() throws Exception {
+        String json = apiJson("/promote", null);
+        String t = json == null ? "" : json.trim();
+        if (t.startsWith("{")) {
+            JSONArray arr = new JSONObject(t).optJSONArray("data");
+            if (arr != null) t = arr.toString();
+        }
+        java.util.List<RecItem> matched = new java.util.ArrayList<RecItem>();
+        java.util.List<RecItem> all = new java.util.ArrayList<RecItem>();
+        if (!t.startsWith("[")) return all;
+        JSONArray groups = new JSONArray(t);
+        java.util.Set<String> seenMatched = new java.util.LinkedHashSet<String>();
+        java.util.Set<String> seenAll = new java.util.LinkedHashSet<String>();
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject g = groups.optJSONObject(i);
+            if (g == null) continue;
+            String title = g.optString("title", "") + " " + g.optString("slug", "");
+            boolean hit = title.toLowerCase().contains("c108")
+                    || title.contains("本本") || title.contains("推薦") || title.contains("推荐");
+            JSONArray content = g.optJSONArray("content");
+            if (content == null) continue;
+            for (int j = 0; j < content.length(); j++) {
+                RecItem r = toRec(content.optJSONObject(j));
+                if (r == null) continue;
+                if (seenAll.add(r.id)) all.add(r);
+                if (hit && seenMatched.add(r.id)) matched.add(r);
+            }
+        }
+        return matched.isEmpty() ? all : matched;
+    }
+
+    /** 每周推荐：/week 取分类与类型，再分页拉取列表。 */
+    public java.util.List<RecItem> weeklyRecommend(int page) throws Exception {
+        if (weekCategoryId.length() == 0 || weekTypeId.length() == 0) refreshWeekFilter();
+        if (weekCategoryId.length() == 0 || weekTypeId.length() == 0) {
+            throw new java.io.IOException("未获取到每周推荐分类");
+        }
+        Map<String, String> p = new LinkedHashMap<String, String>();
+        p.put("page", String.valueOf(page));
+        p.put("id", weekCategoryId);
+        p.put("type", weekTypeId);
+        String json = apiJson("/week/filter", p);
+        java.util.List<RecItem> out = new java.util.ArrayList<RecItem>();
+        JSONArray list = new JSONObject(json).optJSONArray("list");
+        if (list != null) {
+            for (int i = 0; i < list.length(); i++) {
+                RecItem r = toRec(list.optJSONObject(i));
+                if (r != null) out.add(r);
+            }
+        }
+        return out;
+    }
+
+    private void refreshWeekFilter() throws Exception {
+        String json = apiJson("/week", null);
+        JSONObject o = new JSONObject(json);
+        JSONArray cats = o.optJSONArray("categories");
+        JSONArray types = o.optJSONArray("type");
+        if (cats != null && cats.length() > 0) {
+            JSONObject c = cats.optJSONObject(0);
+            if (c != null) weekCategoryId = c.optString("id", "");
+        }
+        if (types != null && types.length() > 0) {
+            JSONObject ty = types.optJSONObject(0);
+            if (ty != null) weekTypeId = ty.optString("id", "");
+        }
+    }
+
+    private RecItem toRec(JSONObject it) {
+        if (it == null) return null;
+        RecItem r = new RecItem();
+        r.id = it.optString("id", "");
+        if (r.id.length() == 0) return null;
+        r.name = it.optString("name", "");
+        r.author = it.optString("author", "");
+        r.cover = coverUrl(r.id, it.optString("image", ""));
+        return r;
     }
 
     public String imageUrl(Chapter chapter, String fileName) {
@@ -226,6 +388,9 @@ public final class JmClient {
             initThread = t;
         }
         refreshDomains();
+        // 提前握手，首次解析不用再等 DNS + TLS
+        if (!apiDomains.isEmpty()) Http.warmUp(apiDomains.get(0));
+        if (!imgDomains.isEmpty()) Http.warmUp(imgDomains.get(0));
     }
 
     private void doInit() {
@@ -265,12 +430,20 @@ public final class JmClient {
         if (!auto || speedRunning) return;
         synchronized (this) {
             if (speedRunning) return;
+            // 10 分钟内只测一次，避免启动阶段反复测速与解析抢带宽
+            if (System.currentTimeMillis() - lastSpeedAt < 10 * 60 * 1000L) return;
             speedRunning = true;
+            lastSpeedAt = System.currentTimeMillis();
         }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    // 让首次解析先用上连接，避免一启动就抢带宽
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException ignored) {
+                    }
                     final List<String> apis = new ArrayList<String>(apiDomains);
                     final List<String> imgs = new ArrayList<String>(imgDomains);
                     ExecutorService pool = Executors.newFixedThreadPool(6);
@@ -307,6 +480,9 @@ public final class JmClient {
                     imgDomains.clear();
                     imgDomains.addAll(imgs);
                     apiPrefer = 0;
+                    // 测速结束后重连最快的线路，保证后续请求直接复用连接
+                    if (!apis.isEmpty()) Http.warmUp(apis.get(0));
+                    if (!imgs.isEmpty()) Http.warmUp(imgs.get(0));
                     Logs.w("jm", "线路测速完成，解析首选 " + (apis.isEmpty() ? "-" : apis.get(0))
                             + "，图片首选 " + (imgs.isEmpty() ? "-" : imgs.get(0)));
                 } catch (Throwable t) {
@@ -537,6 +713,7 @@ public final class JmClient {
         a.id = o.optString("id", id);
         if (a.name.length() == 0) a.name = name.trim();
         if (a.description.length() == 0) a.description = o.optString("description", "");
+        if (a.image.length() == 0) a.image = o.optString("image", "");
         a.pageCount = o.optInt("total_photos", a.pageCount);
 
         if (a.author.length() == 0) {

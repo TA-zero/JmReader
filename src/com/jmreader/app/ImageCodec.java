@@ -13,47 +13,24 @@ import java.io.ByteArrayOutputStream;
 public final class ImageCodec {
     /** 小图走 C 原生内存置换，避免大图占用过多 Java 内存。 */
     private static final int NATIVE_MAX_PIXELS = 1000000;
+    /** 还原后保存的最大像素数（RGB_565 下约 24MB），超出则等比缩小。 */
+    private static final long MAX_SAVE_PIXELS = 12000000L;
 
     private ImageCodec() {
     }
 
     public static Bitmap decode(byte[] data, String photoId, String fileName, String scrambleId) {
-        Bitmap bm = null;
-        int sample = 1;
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-            long pixels = (long) bounds.outWidth * bounds.outHeight;
-            // 超长条漫限制解码尺寸，避免多线程下载时内存溢出
-            while (pixels > 6000000L) {
-                sample *= 2;
-                pixels /= 4;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            BitmapFactory.Options opt = new BitmapFactory.Options();
-            opt.inPreferredConfig = Bitmap.Config.RGB_565;
-            opt.inSampleSize = sample;
-            bm = BitmapFactory.decodeByteArray(data, 0, data.length, opt);
-        } catch (Throwable t) {
-            bm = null;
-        }
+        // 分块还原依赖原图高度：必须先按原始分辨率解码，降采样会让块边界错位（横线/重叠）
+        Bitmap bm = decodeWith(data, 1);
         if (bm == null) {
-            try {
-                BitmapFactory.Options opt = new BitmapFactory.Options();
-                opt.inPreferredConfig = Bitmap.Config.RGB_565;
-                opt.inSampleSize = Math.max(2, sample * 2);
-                bm = BitmapFactory.decodeByteArray(data, 0, data.length, opt);
-            } catch (Throwable t) {
-                bm = null;
-            }
+            // 极少数超大图解码失败时才退化为 2 倍降采样，保证不崩溃
+            bm = decodeWith(data, 2);
+            Logs.w("image", "原尺寸解码失败，退化为降采样: " + fileName);
         }
         if (bm == null) return null;
         boolean gif = fileName != null && fileName.toLowerCase().endsWith(".gif");
         int num = gif ? 0 : JmUtil.scrambleNum(scrambleId, photoId, fileName);
-        if (num <= 1) return bm;
+        if (num <= 1) return shrink(bm, MAX_SAVE_PIXELS);
         int w = bm.getWidth();
         int h = bm.getHeight();
         if ((long) w * h <= NATIVE_MAX_PIXELS) {
@@ -63,12 +40,40 @@ public final class ImageCodec {
                 NativeCodec.unscramble(px, w, h, num);
                 Bitmap out = Bitmap.createBitmap(px, w, h, Bitmap.Config.RGB_565);
                 bm.recycle();
-                return out;
+                return shrink(out, MAX_SAVE_PIXELS);
             } catch (Throwable t) {
                 Logs.w("image", "原生分块还原失败，改用画布: " + t.getMessage());
             }
         }
-        return unscrambleByCanvas(bm, num);
+        return shrink(unscrambleByCanvas(bm, num), MAX_SAVE_PIXELS);
+    }
+
+    private static Bitmap decodeWith(byte[] data, int sample) {
+        try {
+            BitmapFactory.Options opt = new BitmapFactory.Options();
+            opt.inPreferredConfig = Bitmap.Config.RGB_565;
+            opt.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, opt);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 还原后再限制保存尺寸，控制文件体积与内存占用。 */
+    private static Bitmap shrink(Bitmap src, long maxPixels) {
+        if (src == null) return null;
+        long px = (long) src.getWidth() * src.getHeight();
+        if (px <= maxPixels) return src;
+        double scale = Math.sqrt((double) maxPixels / px);
+        int w = Math.max(1, (int) (src.getWidth() * scale));
+        int h = Math.max(1, (int) (src.getHeight() * scale));
+        try {
+            Bitmap out = Bitmap.createScaledBitmap(src, w, h, true);
+            if (out != src) src.recycle();
+            return out;
+        } catch (Throwable t) {
+            return src;
+        }
     }
 
     /** 大图使用 Canvas 按行块搬移，避免再分配一整份 int 像素数组。 */

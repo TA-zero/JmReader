@@ -123,6 +123,7 @@ cat > "$OUT/r8-rules.pro" <<'EOF'
 -keep public class * extends android.app.Activity { public <init>(); }
 -keep public class * extends android.app.Application { public <init>(); }
 -keep public class * extends android.app.Service { public <init>(); }
+-keep public class * extends android.content.ContentProvider { public <init>(); }
 -keep public class * extends android.content.BroadcastReceiver { public <init>(); }
 -keepclassmembers class **.R$* { public static <fields>; }
 -keepclasseswithmembernames class * { native <methods>; }

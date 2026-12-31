@@ -20,7 +20,7 @@ public class ComicTask {
     public int totalPages = 0;
     public int donePages = 0;
     /** 已保存图片的算法版本；旧版本任务需要重新下载。 */
-    public int imgVersion = 3;
+    public int imgVersion = 4;
     public long bytes = 0;
     public int state = ST_QUEUED;
     public String error = "";

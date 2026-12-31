@@ -21,6 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -33,6 +34,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 单本结果展示封面 / 标题 / 简介与「下载」按钮；多本结果展示带复选框的标题列表。
  */
 public class ParsePage {
+    /** 文件导入编号的请求码。 */
+    public static final int REQ_IMPORT = 1005;
+
     private final MainActivity a;
     private final LinearLayout page;
     private final ScrollView scroll;
@@ -54,6 +58,8 @@ public class ParsePage {
     private int total = 0;
     private long parseStart = 0;
     private boolean parsing = false;
+    /** 导入编号后解析完成即自动下载，不再询问。 */
+    private boolean autoDownload = false;
     private int generation = 0;
     private volatile boolean cancelRequested = false;
 
@@ -66,6 +72,9 @@ public class ParsePage {
     private TextView multiSummary;
     private TextView multiSelectToggle;
     private long coverToken = 0;
+    /** 解析一开始就并发预取封面，等结果渲染时通常已就绪，省去等待时间。 */
+    private final java.util.Map<String, byte[]> coverPrefetch =
+            new java.util.concurrent.ConcurrentHashMap<String, byte[]>();
 
     /** 单条解析结果与其绑定的视图引用。 */
     private static class Result {
@@ -187,6 +196,23 @@ public class ParsePage {
         page.addView(button, bLp);
         styleButton(false);
 
+        // 导入：粘贴/读取剪贴板里的漫画编号，自动解析并下载
+        TextView importBtn = Ui.tv(activity, "＋ 导入漫画编号", 13, t.accent, true);
+        importBtn.setBackground(Ui.bg(t.pill, 14, activity));
+        importBtn.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 8),
+                Ui.dp(activity, 14), Ui.dp(activity, 8));
+        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        impLp.topMargin = Ui.dp(activity, 12);
+        page.addView(importBtn, impLp);
+        Ui.press(importBtn);
+        Ui.click(importBtn, new Runnable() {
+            @Override
+            public void run() {
+                importIds();
+            }
+        });
+
         input.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int st, int c, int after) {
@@ -211,8 +237,194 @@ public class ParsePage {
         Ui.click(button, new Runnable() {
             @Override
             public void run() {
-                if (parsing) stopParse();
-                else startParse();
+                if (parsing) {
+                    stopParse();
+                } else {
+                    autoDownload = false;
+                    startParse();
+                }
+            }
+        });
+    }
+
+    /** 导入漫画编号：支持文本文件、压缩包，也可以直接粘贴。 */
+    private void importIds() {
+        Dialogs.choice(a.modal(), "导入漫画编号",
+                "支持 .txt 编号文本，或导出的 .zip 压缩包（读取 meta.json / 文本）",
+                new String[]{"从文件导入（.txt / .zip）", "粘贴编号"}, -1, new Dialogs.Choice() {
+                    @Override
+                    public void onChoice(int index) {
+                        if (index == 0) pickImportFile();
+                        else pasteImport();
+                    }
+                });
+    }
+
+    /** 选择编号文件（文本或压缩包）。 */
+    private void pickImportFile() {
+        try {
+            android.content.Intent i = new android.content.Intent(
+                    android.content.Intent.ACTION_GET_CONTENT);
+            i.setType("*/*");
+            i.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{
+                    "text/plain", "application/zip", "application/octet-stream"});
+            i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            a.startActivityForResult(android.content.Intent.createChooser(i, "选择编号文件"),
+                    REQ_IMPORT);
+        } catch (Throwable t) {
+            a.toast("无法打开文件选择器");
+        }
+    }
+
+    /** 文件选择回调：读取编号并自动解析下载。 */
+    public void onImportResult(android.content.Intent data) {
+        if (data == null || data.getData() == null) return;
+        final android.net.Uri uri = data.getData();
+        a.toast("正在读取导入文件…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<String> ids = null;
+                String err = "";
+                try {
+                    ids = readIdsFromUri(uri);
+                } catch (Throwable t) {
+                    err = t.getMessage();
+                }
+                final List<String> result = ids;
+                final String error = err;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (result == null || result.isEmpty()) {
+                            a.toast("没有读取到编号：" + (error == null || error.length() == 0
+                                    ? "文件为空" : error));
+                            return;
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        for (String id : result) {
+                            if (sb.length() > 0) sb.append('\n');
+                            sb.append(id);
+                        }
+                        input.setText(sb.toString());
+                        autoDownload = true;
+                        a.toast("已导入 " + result.size() + " 个编号，开始解析");
+                        startParse();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 读取文本/压缩包里的漫画编号。 */
+    private List<String> readIdsFromUri(android.net.Uri uri) throws Exception {
+        InputStream raw = a.getContentResolver().openInputStream(uri);
+        if (raw == null) throw new java.io.IOException("无法打开文件");
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        long total = 0;
+        while ((n = raw.read(buf)) > 0) {
+            total += n;
+            if (total > 24L * 1024 * 1024) break;
+            bos.write(buf, 0, n);
+        }
+        raw.close();
+        byte[] data = bos.toByteArray();
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<String>();
+        if (data.length > 4 && data[0] == 'P' && data[1] == 'K') {
+            java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(
+                    new java.io.ByteArrayInputStream(data));
+            java.util.zip.ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null) {
+                if (ze.isDirectory()) continue;
+                String name = ze.getName().toLowerCase();
+                byte[] entry = readEntry(zis, 1024 * 1024);
+                if (name.endsWith(".json")) {
+                    try {
+                        org.json.JSONObject o = new org.json.JSONObject(new String(entry, "UTF-8"));
+                        String aid = o.optString("albumId", "").trim();
+                        if (aid.length() > 0) ids.add(aid);
+                    } catch (Throwable ignored) {
+                    }
+                } else if (name.endsWith(".txt")) {
+                    collectIds(new String(entry, "UTF-8"), ids);
+                }
+            }
+            zis.close();
+        } else {
+            collectIds(new String(data, "UTF-8"), ids);
+        }
+        List<String> out = new ArrayList<String>(ids);
+        if (out.size() > 100) out = new ArrayList<String>(out.subList(0, 100));
+        return out;
+    }
+
+    private static byte[] readEntry(InputStream in, int limit) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        long total = 0;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > limit) break;
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    private static void collectIds(String text, java.util.Set<String> out) {
+        if (text == null) return;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{4,8}").matcher(text);
+        while (m.find()) out.add(m.group());
+    }
+
+    /** 粘贴编号导入。 */
+    private void pasteImport() {
+        Theme t = Ctx.theme();
+        String clip = "";
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(a);
+                if (cs != null) clip = cs.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (clip != null && clip.length() > 400) clip = clip.substring(0, 400);
+        final LinearLayout box = Dialogs.begin(a.modal(), "导入漫画编号",
+                "每行一个编号，也支持空格/逗号分隔；导入后自动解析并下载");
+        final EditText et = new EditText(a);
+        et.setHint("例如：\n350234\n422389");
+        et.setHintTextColor(t.text2);
+        et.setTextColor(t.text);
+        et.setTextSize(15);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setBackground(Ui.stroke(0x00000000, 8, 1.5f, t.text2, a));
+        Ui.pad(et, 14, 12, 14, 12);
+        et.setText(clip);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 150));
+        box.addView(et, elp);
+        Dialogs.actions(box, "取消", "导入并下载", new Runnable() {
+            @Override
+            public void run() {
+                a.modal().dismiss();
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                String text = et.getText().toString().trim();
+                a.modal().dismiss();
+                if (text.length() == 0) {
+                    a.toast("没有可导入的编号");
+                    return;
+                }
+                input.setText(text);
+                autoDownload = true;
+                startParse();
             }
         });
     }
@@ -311,6 +523,7 @@ public class ParsePage {
                     }
                     Result r = new Result();
                     r.id = id;
+                    prefetchCover(id);
                     try {
                         Album album = JmClient.get().getAlbum(id);
                         if (cancelRequested || run != generation) {
@@ -365,6 +578,19 @@ public class ParsePage {
                 boolean has = input.getText().toString().trim().length() > 0;
                 button.setEnabled(has);
                 styleButton(has);
+                if (autoDownload) {
+                    autoDownload = false;
+                    // 导入流程：解析完成后直接开始下载
+                    if (!cancelRequested && ok.get() > 0) {
+                        autoDownloadAll();
+                        return;
+                    }
+                }
+                if (!Cfg.askDownload()) {
+                    // 关闭下载确认：解析完成即静默开始下载，不展示结果信息
+                    autoDownloadAll();
+                    return;
+                }
                 presentResults(new ArrayList<Result>(results), total);
             }
         });
@@ -664,7 +890,29 @@ public class ParsePage {
 
     /** 单本：用户点击「下载」后加入下载队列并开始下载。 */
     private void downloadSingle() {
-        Result r = singleResult;
+        doDownloadSingle(singleResult);
+    }
+
+    /** 关闭「下载前询问」时，解析完成后直接下载所有成功的本子。 */
+    private void autoDownloadAll() {
+        int started = 0;
+        DownloadEngine eng = DownloadEngine.get();
+        for (Result r : results) {
+            if (r.album == null) continue;
+            ComicTask t = eng.findByAlbum(r.album.id);
+            if (t != null && t.state == ComicTask.ST_DONE) continue;
+            if (t == null) t = eng.add(r.album);
+            eng.start(t);
+            started++;
+        }
+        if (started > 0) {
+            DownloadService.start(a);
+            a.toast("已开始下载 " + started + " 本");
+        }
+        resetResults();
+    }
+
+    private void doDownloadSingle(Result r) {
         if (r == null || r.album == null) return;
         Album album = r.album;
         DownloadEngine eng = DownloadEngine.get();
@@ -692,6 +940,15 @@ public class ParsePage {
             a.toast("请先勾选要下载的本子");
             return;
         }
+        doDownloadSelected();
+    }
+
+    private void doDownloadSelected() {
+        List<Result> selected = new ArrayList<Result>();
+        for (Result r : results) {
+            if (r.album != null && r.checked) selected.add(r);
+        }
+        if (selected.isEmpty()) return;
         DownloadEngine eng = DownloadEngine.get();
         int started = 0;
         int alreadyDone = 0;
@@ -859,24 +1116,44 @@ public class ParsePage {
 
     // ==================== 封面加载 ====================
 
+    /** 预取封面字节：与 /album 请求并行，解析完成时封面通常已就绪。 */
+    private void prefetchCover(final String id) {
+        if (id == null || id.length() == 0) return;
+        try {
+            coverPool.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (coverPrefetch.size() > 12) coverPrefetch.clear();
+                        byte[] data = JmClient.get().cover(id);
+                        if (data != null && data.length > 0) coverPrefetch.put(id, data);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void loadSingleCover(final Album album, final ImageView iv, final TextView hint) {
         final long token = ++coverToken;
+        final String url = JmClient.get().coverUrl(album.id, "");
         coverPool.submit(new Runnable() {
             @Override
             public void run() {
-                Bitmap bm = null;
+                // 先用磁盘缓存，其次用并行预取的结果，最后才现场下载
+                Bitmap bm = LocalCache.cover(url, 2);
                 try {
-                    if (album.chapters != null && !album.chapters.isEmpty()) {
-                        Chapter c = JmClient.get().getChapter(album.chapters.get(0).id);
-                        if (c.images != null && !c.images.isEmpty()) {
-                            String imgName = c.images.get(0);
-                            byte[] data = JmClient.get().image(c, imgName, null);
-                            String sid = JmClient.get().scrambleIdFor(c.id, album.id);
-                            bm = ImageCodec.decode(data, c.id, imgName, sid);
-                            if (bm != null) {
-                                Bitmap scaled = ImageCodec.scaled(bm, Math.max(280, Ui.dp(a, 130)));
-                                if (scaled != null) bm = scaled;
-                            }
+                    if (bm == null) {
+                        byte[] data = coverPrefetch.remove(album.id);
+                        if (data == null) data = JmClient.get().cover(album.id);
+                        if (data != null && data.length > 0) {
+                            LocalCache.saveCover(url, data);
+                            android.graphics.BitmapFactory.Options o =
+                                    new android.graphics.BitmapFactory.Options();
+                            o.inPreferredConfig = Bitmap.Config.RGB_565;
+                            o.inSampleSize = 2;
+                            bm = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
                         }
                     }
                 } catch (Throwable t) {

@@ -32,6 +32,8 @@ public class IconView extends View {
     public static final int HEART = 20;
     public static final int BACK = 21;
     public static final int CHECK = 22;
+    /** 三条杠（列表菜单）。 */
+    public static final int MENU = 23;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -371,6 +373,16 @@ public class IconView extends View {
                 path.moveTo(20, 6);
                 path.lineTo(9, 17);
                 path.lineTo(4, 12);
+                c.drawPath(path, paint);
+                break;
+            }
+            case MENU: {
+                path.moveTo(4, 6.5f);
+                path.lineTo(20, 6.5f);
+                path.moveTo(4, 12);
+                path.lineTo(20, 12);
+                path.moveTo(4, 17.5f);
+                path.lineTo(20, 17.5f);
                 c.drawPath(path, paint);
                 break;
             }
