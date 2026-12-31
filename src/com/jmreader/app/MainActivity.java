@@ -56,7 +56,6 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
         Ctx.init(this);
         // 每次进入软件清理推荐缓存与在线阅读临时缓存，避免缓存越攒越大
         LocalCache.clearOnLaunch();
-        UpdateManager.deleteOldApk(this);
         tab = Cfg.defaultTab();
         DownloadEngine.get().ensureLoaded();
         DownloadEngine.get().addListener(this);
@@ -481,89 +480,16 @@ public class MainActivity extends Activity implements DownloadEngine.Listener {
 
     private void showUpdateDialog(final UpdateManager.Release rel) {
         String notes = rel.notes == null ? "" : rel.notes.trim();
-        if (notes.length() > 200) notes = notes.substring(0, 200) + "…";
         String desc = "当前版本 v" + UpdateManager.currentVersion(this)
                 + "\n最新版本 v" + rel.version
                 + (notes.length() > 0 ? "\n\n更新内容：\n" + notes : "");
-        Dialogs.confirm(modal, "发现新版本", desc,
-                rel.apkUrl.length() > 0 ? "立即更新" : "打开发布页", new Runnable() {
-                    @Override
-                    public void run() {
-                        if (rel.apkUrl.length() > 0) {
-                            startUpdate(rel);
-                            return;
-                        }
-                        try {
-                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl)));
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-    }
-
-    /** 内置下载器下载更新包，完成后自动请求安装。 */
-    private void startUpdate(final UpdateManager.Release rel) {
-        final Theme t = Ctx.theme();
-        final LinearLayout box = Dialogs.begin(modal, "正在下载更新",
-                "v" + rel.version + " · 内置下载器");
-        final ProgressView bar = new ProgressView(this);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8));
-        blp.topMargin = Ui.dp(this, 6);
-        box.addView(bar, blp);
-        final TextView status = Ui.tv(this, "准备下载…", 13, t.text2, false);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = Ui.dp(this, 12);
-        box.addView(status, slp);
-        new Thread(new Runnable() {
+        final String target = rel.apkUrl.length() > 0 ? rel.apkUrl : rel.pageUrl;
+        Dialogs.confirm(modal, "发现新版本", desc, "立即更新", new Runnable() {
             @Override
             public void run() {
-                try {
-                    java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
-                    headers.put("user-agent", "JmReader-Updater");
-                    Http.Resp resp = Http.get(rel.apkUrl, headers, new Http.Progress() {
-                        @Override
-                        public void onProgress(long read, long total) {
-                            if (total <= 0) return;
-                            final int percent = (int) Math.min(100, read * 100 / total);
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (!modal.isShowing()) return;
-                                    bar.setProgress(percent / 100f);
-                                    status.setText(percent + "%");
-                                }
-                            });
-                        }
-                    });
-                    if (resp.code != 200 || resp.body.length < 1024) {
-                        throw new java.io.IOException("HTTP " + resp.code);
-                    }
-                    final java.io.File f = UpdateManager.apkFile(MainActivity.this);
-                    java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
-                    fo.write(resp.body);
-                    fo.close();
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            modal.dismiss();
-                            toast("下载完成，请按系统提示完成安装");
-                            UpdateManager.install(MainActivity.this, f);
-                        }
-                    });
-                } catch (Throwable e) {
-                    final String msg = JmClient.get().friendly(e);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            modal.dismiss();
-                            toast("更新下载失败：" + msg);
-                        }
-                    });
-                }
+                openUrl(target);
             }
-        }).start();
+        });
     }
 
     @Override

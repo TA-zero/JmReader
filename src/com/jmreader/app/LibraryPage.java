@@ -536,7 +536,7 @@ public class LibraryPage {
             subheading.setText(HEAD_SUB);
         } else {
             heading.setText(CollectionStore.TAB_FAV.equals(currentTab) ? "收藏" : currentTab);
-            subheading.setText("共 " + entries.size() + " 本");
+            subheading.setText("共 " + entries.size() + " 本（长按漫画可收藏或移入标签）");
         }
     }
 
@@ -874,7 +874,7 @@ public class LibraryPage {
                 subheading.setText(HEAD_SUB);
             } else {
                 heading.setText(CollectionStore.TAB_FAV.equals(currentTab) ? "收藏" : currentTab);
-                subheading.setText("共 " + entries.size() + " 本");
+                subheading.setText("共 " + entries.size() + " 本（长按漫画可收藏或移入标签）");
             }
             actions.setVisibility(View.GONE);
         }

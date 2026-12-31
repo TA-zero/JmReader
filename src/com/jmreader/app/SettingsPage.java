@@ -880,7 +880,7 @@ public class SettingsPage {
     private void showAbout() {
         Theme t = Ctx.theme();
         LinearLayout box = Dialogs.begin(a.modal(), "关于禁漫阁",
-                "版本：v1.2.7\n开发者：TAzero\n支持 Android 漫画解析、下载与本地阅读。\n"
+                "版本：v1.2.8\n开发者：TAzero\n支持 Android 漫画解析、下载与本地阅读。\n"
                         + "技术实现：Java + C（JNI），无第三方运行时依赖。");
         TextView link = Ui.tv(a, "GitHub：https://github.com/TA-zero/JmReader", 14, t.accent, false);
         link.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));

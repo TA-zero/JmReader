@@ -1,16 +1,11 @@
 package com.jmreader.app;
 
-import android.app.Activity;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.net.Uri;
-import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -115,35 +110,5 @@ public final class UpdateManager {
             }
         }
         return out;
-    }
-
-    public static File apkFile(Context c) {
-        return ApkProvider.apkFile(c);
-    }
-
-    /** 进入软件时清理上次下载的安装包（安装完成后自动删除）。 */
-    public static void deleteOldApk(Context c) {
-        try {
-            File f = apkFile(c);
-            if (f != null && f.exists()) f.delete();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 请求系统安装。 */
-    public static void install(Activity a, File apk) {
-        try {
-            if (apk == null || !apk.exists()) {
-                Toast.makeText(a, "安装包不存在", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + ApkProvider.NAME);
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            a.startActivity(i);
-        } catch (Throwable t) {
-            Toast.makeText(a, "无法启动安装器：" + t.getMessage(), Toast.LENGTH_LONG).show();
-        }
     }
 }

@@ -94,7 +94,7 @@ public final class Logs {
     }
 
     public static String deviceInfo() {
-        return "app=禁漫阁 1.2.7\ndeveloper=TAzero\nandroid=" + Build.VERSION.RELEASE
+        return "app=禁漫阁 1.2.8\ndeveloper=TAzero\nandroid=" + Build.VERSION.RELEASE
                 + " (api " + Build.VERSION.SDK_INT + ")"
                 + "\nmodel=" + Build.MANUFACTURER + " " + Build.MODEL + "\n";
     }

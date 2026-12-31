@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.jmreader.app"
-    android:versionCode="127"
-    android:versionName="1.2.7">
+    android:versionCode="126"
+    android:versionName="1.2.6">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
 
@@ -13,7 +13,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -56,11 +55,5 @@
             android:name="com.jmreader.app.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-
-        <provider
-            android:name="com.jmreader.app.ApkProvider"
-            android:authorities="com.jmreader.app.apk"
-            android:exported="false"
-            android:grantUriPermissions="true" />
     </application>
 </manifest>
