@@ -15,6 +15,7 @@ public final class ReadingDialog {
     private static final String[] ORIENTS = {"系统默认", "竖屏", "横屏", "自动旋转"};
     private static final String[] DIRECTIONS = {"从左至右", "从右至左", "从上至下"};
     private static final String[] SCALES = {"原始尺寸", "匹配宽度", "匹配长度", "匹配屏幕", "固定缩放"};
+    private static final String[] ZOOMS = {"双指滑动放大", "双击放大"};
 
     private ReadingDialog() {
     }
@@ -107,6 +108,26 @@ public final class ReadingDialog {
                 });
         scaleRowRef[0] = scaleRow;
         box.addView(scaleRow);
+        box.addView(Ui.divider(c));
+
+        final LinearLayout[] zoomRowRef = new LinearLayout[1];
+        final LinearLayout zoomRow = Dialogs.valueRow(c, "放大方式",
+                pick(ZOOMS, Cfg.rdInt(Cfg.K_ZOOM, 0)), new Runnable() {
+                    @Override
+                    public void run() {
+                        Dialogs.choice(subModal, "放大方式", "选择用双指滑动还是双击来放大漫画",
+                                ZOOMS, Cfg.rdInt(Cfg.K_ZOOM, 0), new Dialogs.Choice() {
+                                    @Override
+                                    public void onChoice(int index) {
+                                        Cfg.setRdInt(Cfg.K_ZOOM, index);
+                                        setSub(zoomRowRef[0], ZOOMS[index]);
+                                        apply(onApply);
+                                    }
+                                });
+                    }
+                });
+        zoomRowRef[0] = zoomRow;
+        box.addView(zoomRow);
         box.addView(Ui.divider(c));
 
         box.addView(Dialogs.switchRow(c, "屏幕常亮", Cfg.rdBool(Cfg.K_KEEP_ON, true),

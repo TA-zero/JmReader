@@ -21,6 +21,7 @@ public final class Cfg {
     public static final String K_ORIENT = "rd_orient";
     public static final String K_DIRECTION = "rd_direction";
     public static final String K_SCALE = "rd_scale";
+    public static final String K_ZOOM = "rd_zoom";
     public static final String K_KEEP_ON = "rd_keep_on";
     public static final String K_SHOW_PROGRESS = "rd_progress";
     public static final String K_PAGE_GAP = "rd_gap";

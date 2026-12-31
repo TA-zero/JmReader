@@ -245,6 +245,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                     public void run() {
                         applyReadingSettings();
                         applyGap();
+                        if (scroll != null) scroll.resetZoom();
                     }
                 }, albumId, toasts);
                 return true;
@@ -526,7 +527,10 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         if (oldH == newH) return;
         lp.height = newH;
         views.get(index).setLayoutParams(lp);
-        if (index < currentPage - 1) scroll.scrollBy(0, newH - oldH);
+        // 放大状态下滚动单位是「屏幕像素」，高度变化量需要按倍率换算
+        if (index < currentPage - 1) {
+            scroll.scrollBy(0, Math.round((newH - oldH) * scroll.zoomScale()));
+        }
     }
 
     private void applyReadingSettings() {
@@ -758,6 +762,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                         public void run() {
                             applyReadingSettings();
                             applyGap();
+                            if (scroll != null) scroll.resetZoom();
                         }
                     }, albumId, toasts);
                     return true;
@@ -1045,6 +1050,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         super.onConfigurationChanged(newConfig);
         applyReadingSettings();
         applyPageHeights();
+        // 横竖屏切换后页面高度全变了，缩放状态无法延续，这里复位
+        if (scroll != null) scroll.resetZoom();
     }
 
     @Override
