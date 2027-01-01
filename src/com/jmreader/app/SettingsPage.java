@@ -26,6 +26,7 @@ public class SettingsPage {
     private TextView lockDesc;
     private TextView defaultDesc;
     private TextView clickDetailDesc;
+    private TextView progressDesc;
 
     public SettingsPage(MainActivity activity) {
         this.a = activity;
@@ -142,6 +143,21 @@ public class SettingsPage {
                         ReadingDialog.show(a.modal(), a.subModal(), null);
                     }
                 });
+        addSwitchCard(IconView.BOOK, "保存阅读进度",
+                "记住每本漫画看到第几页，下次打开自动接着看",
+                Cfg.keepProgress(), new ToggleSwitch.OnChange() {
+                    @Override
+                    public void onChanged(boolean checked) {
+                        Cfg.keepProgress(checked);
+                        a.toast(checked ? "已开启保存阅读进度" : "已关闭保存阅读进度");
+                    }
+                });
+        progressDesc = addCard(IconView.TRASH, "重置阅读进度", progressSummary(), null, new Runnable() {
+            @Override
+            public void run() {
+                resetProgress();
+            }
+        });
 
         group("外观");
         themeDesc = addCard(IconView.PALETTE, "主题与外观", themeSummary(), null, new Runnable() {
@@ -819,6 +835,28 @@ public class SettingsPage {
         }
     }
 
+    private String progressSummary() {
+        int n = ProgressStore.count();
+        return n > 0 ? "已记录 " + n + " 本的阅读进度，点击可全部清除" : "暂无阅读进度记录";
+    }
+
+    private void resetProgress() {
+        if (ProgressStore.count() == 0) {
+            a.toast("暂无阅读进度记录");
+            return;
+        }
+        Dialogs.confirm(a.modal(), "重置阅读进度",
+                "将清除所有漫画的阅读进度，下次打开会从第一页开始。\n不会删除已下载的漫画文件。",
+                "重置", new Runnable() {
+                    @Override
+                    public void run() {
+                        ProgressStore.clearAll();
+                        if (progressDesc != null) progressDesc.setText(progressSummary());
+                        a.toast("阅读进度已重置");
+                    }
+                });
+    }
+
     private void clearCache() {
         Dialogs.confirm(a.modal(), "清除缓存",
                 "将清除应用内的日志记录与临时缓存。\n不会删除已下载的漫画，也不会删除已经导出的日志文件。",
@@ -880,7 +918,7 @@ public class SettingsPage {
     private void showAbout() {
         Theme t = Ctx.theme();
         LinearLayout box = Dialogs.begin(a.modal(), "关于禁漫阁",
-                "版本：v1.2.8\n开发者：TAzero\n支持 Android 漫画解析、下载与本地阅读。\n"
+                "版本：v1.2.9\n开发者：TAzero\n支持 Android 漫画解析、下载与本地阅读。\n"
                         + "技术实现：Java + C（JNI），无第三方运行时依赖。");
         TextView link = Ui.tv(a, "GitHub：https://github.com/TA-zero/JmReader", 14, t.accent, false);
         link.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));

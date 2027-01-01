@@ -31,7 +31,7 @@ public final class ReadingDialog {
     }
 
     public static void show(final ModalHost modal, final ModalHost subModal, final Runnable onApply) {
-        show(modal, subModal, onApply, null, null);
+        show(modal, subModal, onApply, null, null, null);
     }
 
     /**
@@ -41,6 +41,16 @@ public final class ReadingDialog {
      */
     public static void show(final ModalHost modal, final ModalHost subModal, final Runnable onApply,
                             final String albumId, final ToastHost toasts) {
+        show(modal, subModal, onApply, albumId, toasts, null);
+    }
+
+    /**
+     * @param onResetProgress 非 null 时在弹窗底部显示「重置阅读进度」，只作用于当前阅读的这一本；
+     *                        为 null 时不显示（设置页里没法确定是哪一本）。
+     */
+    public static void show(final ModalHost modal, final ModalHost subModal, final Runnable onApply,
+                            final String albumId, final ToastHost toasts,
+                            final Runnable onResetProgress) {
         final Context c = modal.getContext();
         LinearLayout box = Dialogs.begin(modal, "阅读设置",
                 "默认阅读顺序为从上至下翻页，可按需调整显示与翻页行为");
@@ -225,6 +235,24 @@ public final class ReadingDialog {
         });
 
         final ModalHost m = modal;
+        if (onResetProgress != null) {
+            box.addView(Ui.divider(c));
+            box.addView(Dialogs.valueRow(c, "重置阅读进度",
+                    "只清除当前这本漫画的阅读进度", new Runnable() {
+                        @Override
+                        public void run() {
+                            Dialogs.confirm(subModal, "重置阅读进度",
+                                    "只清除当前这本漫画的阅读进度，下次打开会从第一页开始。\n"
+                                            + "不会删除已下载的漫画文件。",
+                                    "重置", new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            onResetProgress.run();
+                                        }
+                                    });
+                        }
+                    }));
+        }
         Dialogs.actions(box, "取消", "确定", new Runnable() {
             @Override
             public void run() {

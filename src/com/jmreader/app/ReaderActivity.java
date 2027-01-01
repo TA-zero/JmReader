@@ -64,6 +64,9 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
     private String bookTitle = "";
     private String dirUri = "";
     private String storeKind = "";
+    /** 阅读进度键：本地按目录 uri，在线按漫画编号 + 章节号。 */
+    private String progressKey = "";
+    private boolean progressRestored = false;
     /** 当前本子的 JM 号码（用于阅读设置中展示与复制），后台读取 meta.json 后补齐。 */
     private volatile String albumId = "";
     private FrameLayout loadingOverlay;
@@ -119,6 +122,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
             if (bookTitle == null || bookTitle.length() == 0) bookTitle = task.title;
             if (albumId.length() == 0 && task.albumId != null) albumId = task.albumId.trim();
         }
+        // 本地阅读的进度键就是目录 uri；在线阅读在拿到章节号后再补
+        if (!online && dirUri != null) progressKey = "L:" + dirUri;
         final int maxMem = (int) (Runtime.getRuntime().maxMemory() / 8);
         int cacheSize = Math.min(40 * 1024 * 1024, Math.max(12 * 1024 * 1024, maxMem));
         cache = new LruCache<String, Bitmap>(cacheSize) {
@@ -247,7 +252,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                         applyGap();
                         if (scroll != null) scroll.resetZoom();
                     }
-                }, albumId, toasts);
+                }, albumId, toasts, resetCurrentProgress());
                 return true;
             }
         };
@@ -345,6 +350,8 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
     /** 打开在线章节：先解析章节图片列表，再逐页拉取。 */
     private void openOnlineChapter(final String chapterId, final String chapterName) {
         if (destroyed) return;
+        // 切换章节前先把当前章节的进度存下来
+        saveProgress();
         showLoading("正在解析章节…", 10);
         new Thread(new Runnable() {
             @Override
@@ -440,6 +447,11 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
         scroll.scrollTo(0, 0);
         hideUnpackProgress();
         updateVisible(0);
+        // 在线按「漫画 + 章节」分别记住进度
+        progressKey = "O:" + (albumId == null ? "" : albumId)
+                + ":" + (onlineChapter.id == null ? "" : onlineChapter.id);
+        progressRestored = false;
+        restoreProgress();
     }
 
     private java.io.File onlinePageFile(int index) {
@@ -731,6 +743,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                         for (int i = 0; i < pages.size(); i++) loadedFlags.add(Boolean.FALSE);
                         progressView.setText("1 / " + pages.size());
                         updateVisible(0);
+                        restoreProgress();
                     }
                 });
             }
@@ -764,7 +777,7 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
                             applyGap();
                             if (scroll != null) scroll.resetZoom();
                         }
-                    }, albumId, toasts);
+                    }, albumId, toasts, resetCurrentProgress());
                     return true;
                 }
             });
@@ -819,6 +832,70 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
             }
         }
         return new int[]{0, 0};
+    }
+
+    /** 内容坐标 y 对应的页面下标（视口顶部那一页）。 */
+    private int indexAt(int y) {
+        if (views.isEmpty()) return -1;
+        int top = y + Ui.dp(this, 56);
+        for (int i = 0; i < views.size(); i++) {
+            if (views.get(i).getBottom() > top) return i;
+        }
+        return views.size() - 1;
+    }
+
+    /** 记录当前看到第几页、页内偏移多少；放大状态下按倍率换算回内容坐标。 */
+    private void saveProgress() {
+        if (destroyed || scroll == null || views.isEmpty()) return;
+        if (progressKey.length() == 0 || !Cfg.keepProgress()) return;
+        try {
+            float z = scroll.zoomScale();
+            int y = Math.round(scroll.getScrollY() / (z <= 0.01f ? 1f : z));
+            int idx = indexAt(y);
+            if (idx < 0) return;
+            int off = y - views.get(idx).getTop();
+            if (off < 0) off = 0;
+            ProgressStore.save(progressKey, idx, off);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 打开漫画后回到上次看到的位置。 */
+    private void restoreProgress() {
+        if (progressRestored || views.isEmpty()) return;
+        progressRestored = true;
+        if (progressKey.length() == 0 || !Cfg.keepProgress()) return;
+        final ProgressStore.Item it = ProgressStore.get(progressKey);
+        if (it == null || (it.page <= 0 && it.offset <= 0)) return;
+        final int page = Math.max(0, Math.min(it.page, views.size() - 1));
+        container.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed || views.isEmpty() || page >= views.size()) return;
+                int y = views.get(page).getTop() + it.offset - Ui.dp(ReaderActivity.this, 56);
+                if (y < 0) y = 0;
+                scroll.scrollTo(0, y);
+                lastVisibleUpdate = 0;
+                updateVisible(y);
+            }
+        });
+    }
+
+    /** 阅读设置里的「重置阅读进度」：只清当前这本（在线为当前章节）。 */
+    private Runnable resetCurrentProgress() {
+        return new Runnable() {
+            @Override
+            public void run() {
+                if (progressKey.length() == 0) {
+                    if (toasts != null) toasts.toast("当前没有阅读进度记录");
+                    return;
+                }
+                ProgressStore.remove(progressKey);
+                // 本次阅读会话不再写回，否则退出时又会把进度存回去
+                progressKey = "";
+                if (toasts != null) toasts.toast("已重置当前漫画的阅读进度");
+            }
+        };
     }
 
     private void updateVisible(int scrollY) {
@@ -1033,6 +1110,12 @@ public class ReaderActivity extends Activity implements DownloadEngine.Listener 
     @Override
     public void onMessage(String msg) {
         if (toasts != null) toasts.toast(msg);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveProgress();
     }
 
     @Override

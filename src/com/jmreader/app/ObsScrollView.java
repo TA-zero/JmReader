@@ -4,9 +4,12 @@ import android.content.Context;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.OverScroller;
 import android.widget.ScrollView;
 
 /**
@@ -16,8 +19,9 @@ import android.widget.ScrollView;
  * 1. 缩放只作用于承载全部页面的那一层，而不是逐页各缩放一次；
  * 2. 纵向不自己算位移，而是把内容层高度撑成「原始高度 × 倍率」，交给 ScrollView
  *    原生滚动，所以放大后纵向拖动是原生跟手 + 有惯性的，并且能一直滑到整本最后；
- * 3. 横向用 translationX 平移，缩放以两指中心（或双击点）为锚点，
- *    缩回 1 倍时滚动位置连续，不会突然「闪一下贴到边框」。
+ * 3. 横向用 translationX 平移，起手超过滑动阈值后锁定轴向（只横或只竖），
+ *    抬手按甩动速度继续惯性滑动，手感与纵向保持一致；
+ * 4. 缩放以两指中心（或双击点）为锚点，缩回 1 倍时滚动位置连续。
  */
 public class ObsScrollView extends ScrollView {
     public interface OnScroll {
@@ -37,6 +41,8 @@ public class ObsScrollView extends ScrollView {
     private OnScroll listener;
     private final ScaleGestureDetector pinch;
     private final GestureDetector taps;
+    private final OverScroller panScroller;
+    private final int minFling;
 
     private ZoomLayer layer;
     private View content;
@@ -46,8 +52,25 @@ public class ObsScrollView extends ScrollView {
     private int mode = MODE_PINCH;
     private float lastX = 0f;
     private float lastY = 0f;
+    private boolean flinging = false;
+    private VelocityTracker velocity;
     /** 本次手势进入过捏合后，剩余事件全部自己处理，避免和 ScrollView 内部拖拽状态打架。 */
     private boolean selfDrag = false;
+
+    private final Runnable flingStep = new Runnable() {
+        @Override
+        public void run() {
+            if (!flinging) return;
+            if (panScroller.computeScrollOffset()) {
+                panX = panScroller.getCurrX();
+                clampPanX();
+                applyPanX();
+                postOnAnimation(this);
+            } else {
+                flinging = false;
+            }
+        }
+    };
 
     public ObsScrollView(Context c) {
         super(c);
@@ -55,6 +78,9 @@ public class ObsScrollView extends ScrollView {
         setVerticalScrollBarEnabled(false);
         setHorizontalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_NEVER);
+        ViewConfiguration vc = ViewConfiguration.get(c);
+        minFling = vc.getScaledMinimumFlingVelocity();
+        panScroller = new OverScroller(c);
         pinch = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector d) {
@@ -96,6 +122,7 @@ public class ObsScrollView extends ScrollView {
 
     /** 复位缩放（只有真的改了阅读设置/屏幕方向时才调用）。 */
     public void resetZoom() {
+        stopPanFling();
         if (scale == MIN_SCALE && panX == 0f) return;
         scale = MIN_SCALE;
         panX = 0f;
@@ -206,6 +233,26 @@ public class ObsScrollView extends ScrollView {
         else if (panX < min) panX = min;
     }
 
+    private void stopPanFling() {
+        if (!flinging) return;
+        flinging = false;
+        panScroller.abortAnimation();
+        removeCallbacks(flingStep);
+    }
+
+    /** 抬手时按甩动速度继续横向滑动，纵向的惯性由 ScrollView 自己负责，两者可以同时进行。 */
+    private void startPanFling() {
+        if (!isZoomed() || velocity == null) return;
+        velocity.computeCurrentVelocity(1000);
+        float vx = velocity.getXVelocity();
+        if (Math.abs(vx) < minFling) return;
+        int min = Math.round(getWidth() - contentWidth() * scale);
+        if (min >= 0) return;
+        panScroller.fling(Math.round(panX), 0, Math.round(vx), 0, min, 0, 0, 0);
+        flinging = true;
+        postOnAnimation(flingStep);
+    }
+
     /** 以视口内 (fx, fy) 为锚点缩放到 target，纵向位置用 scrollY 承接。 */
     private void zoomTo(float target, float fx, float fy) {
         if (content == null || layer == null) return;
@@ -213,6 +260,7 @@ public class ObsScrollView extends ScrollView {
         if (next < MIN_SCALE) next = MIN_SCALE;
         if (next > MAX_SCALE) next = MAX_SCALE;
         if (Math.abs(next - scale) < ZOOM_EPS) return;
+        stopPanFling();
 
         int oldScroll = getScrollY();
         // 锚点在「原始内容坐标」里的位置，缩放前后保持不变
@@ -247,6 +295,10 @@ public class ObsScrollView extends ScrollView {
             selfDrag = false;
             lastX = e.getX();
             lastY = e.getY();
+            stopPanFling();
+            if (velocity == null) velocity = VelocityTracker.obtain();
+            else velocity.clear();
+            velocity.addMovement(e);
         }
         // 在分发阶段喂手势检测器，保证无论子视图是否吃掉事件都能拿到完整序列
         if (mode == MODE_PINCH) {
@@ -273,18 +325,27 @@ public class ObsScrollView extends ScrollView {
             handleSelfDrag(e, action);
             return true;
         }
-        if (isZoomed() && action == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1) {
-            float dx = e.getX() - lastX;
-            if (dx != 0f) {
-                panX += dx;
-                clampPanX();
-                applyPanX();
+        if (isZoomed() && e.getPointerCount() == 1) {
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (velocity != null) velocity.addMovement(e);
+                // 横向自己跟手，纵向交给 ScrollView，两个方向同时生效，斜着划也顺
+                float dx = e.getX() - lastX;
+                if (dx != 0f) {
+                    panX += dx;
+                    clampPanX();
+                    applyPanX();
+                }
+                lastX = e.getX();
+                lastY = e.getY();
+            } else if (action == MotionEvent.ACTION_UP) {
+                startPanFling();
+                releaseVelocity();
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                releaseVelocity();
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                trackPointer(e, action);
             }
-            lastX = e.getX();
-            lastY = e.getY();
-        } else if (action == MotionEvent.ACTION_POINTER_UP) {
-            trackPointer(e, action);
-        } else if (action == MotionEvent.ACTION_MOVE) {
+        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP) {
             trackPointer(e, action);
         }
         // 纵向仍然交给 ScrollView：原生滚动 + 惯性 + 覆盖放大后的完整高度
@@ -308,11 +369,25 @@ public class ObsScrollView extends ScrollView {
                 if (y > max) y = max;
                 if (y != getScrollY()) scrollTo(0, y);
             }
+            if (velocity != null) velocity.addMovement(e);
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            startPanFling();
+            releaseVelocity();
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            releaseVelocity();
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             selfDrag = false;
         }
         trackPointer(e, action);
+    }
+
+    private void releaseVelocity() {
+        if (velocity != null) {
+            velocity.recycle();
+            velocity = null;
+        }
     }
 
     /** 多指抬起时把基准点切到仍然按着的那根手指，避免跳一下。 */

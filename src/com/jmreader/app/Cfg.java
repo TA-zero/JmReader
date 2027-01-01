@@ -23,6 +23,7 @@ public final class Cfg {
     public static final String K_SCALE = "rd_scale";
     public static final String K_ZOOM = "rd_zoom";
     public static final String K_KEEP_ON = "rd_keep_on";
+    public static final String K_KEEP_PROGRESS = "rd_keep_progress";
     public static final String K_SHOW_PROGRESS = "rd_progress";
     public static final String K_PAGE_GAP = "rd_gap";
     public static final String K_VOL_KEYS = "rd_vol";
@@ -216,6 +217,15 @@ public final class Cfg {
 
     public static void askDownload(boolean v) {
         sp.edit().putBoolean(K_ASK_DOWNLOAD, v).apply();
+    }
+
+    /** 是否记录每本漫画看到第几页，关闭后不再写入也不再恢复。 */
+    public static boolean keepProgress() {
+        return sp.getBoolean(K_KEEP_PROGRESS, true);
+    }
+
+    public static void keepProgress(boolean v) {
+        sp.edit().putBoolean(K_KEEP_PROGRESS, v).apply();
     }
 
     /** 启动后默认进入的页面：0 解析 / 1 下载 / 2 阅读 / 3 设置 / 4 推荐。 */
